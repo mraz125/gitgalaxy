@@ -1,3 +1,4 @@
+import { PURPOSES } from './purposes.js'
 import { getEndpointId } from './graphUtils.js'
 
 // Coordinates are proportions of the drawable area. The last pair anchors a
@@ -13,7 +14,22 @@ export const FIELDS = {
   'Fine-tuning': { color: '#ff6966', x: .2, y: .835, rx: .143, ry: .143, tilt: .1, label: [.095, .905] },
 }
 
-export const colorOf = category => FIELDS[category]?.color ?? '#9daec8'
+// Group positions are pinned to purpose, not the order of a search response.
+const purposeFields = {
+  [PURPOSES.agent]: { color:'#279dff', x:.32, y:.245, rx:.223, ry:.194, tilt:-.32, label:[.345,.058] },
+  [PURPOSES.dev]:   { color:'#bc6dff', x:.535,y:.457,rx:.175,ry:.183, tilt:-.49, label:[.623,.354] },
+  [PURPOSES.office]:{ color:'#ffb942', x:.152,y:.539,rx:.159,ry:.167, tilt:-.34, label:[.106,.408] },
+  [PURPOSES.data]:  { color:'#26ece3', x:.829,y:.222,rx:.141,ry:.157, tilt:.34, label:[.89,.081] },
+  [PURPOSES.run]:   { color:'#69ec73', x:.822,y:.565,rx:.137,ry:.165, tilt:-.45,label:[.914,.435] },
+  [PURPOSES.media]: { color:'#ff77b8', x:.418,y:.775,rx:.132,ry:.127, tilt:.35, label:[.405,.917] },
+  [PURPOSES.sound]: { color:'#ff9960', x:.666,y:.789,rx:.117,ry:.123, tilt:-.4, label:[.66,.932] },
+  [PURPOSES.train]: { color:'#ff6065', x:.153,y:.824,rx:.128,ry:.112, tilt:-.26,label:[.107,.935] },
+  [PURPOSES.ops]:   { color:'#9997ff', x:.594,y:.149,rx:.132,ry:.11, tilt:.39, label:[.599,.038] },
+  [PURPOSES.learn]: { color:'#d5f16c', x:.09, y:.17, rx:.089,ry:.104, tilt:.36, label:[.087,.048] },
+  [PURPOSES.more]:  { color:'#9db1cd', x:.875,y:.838,rx:.065,ry:.077, tilt:.2, label:[.875,.94] },
+}
+
+export const colorOf = category => purposeFields[category]?.color ?? FIELDS[category]?.color ?? '#9daec8'
 const tau = 2 * Math.PI
 
 // Stable positions avoid a force simulation and keep a repository in the
@@ -30,14 +46,14 @@ function randomFor(id) {
 function clusters(nodes, width, height) {
   const grouped = new Map()
   for (const node of nodes) {
-    const key = node.primary_category
+    const key = node.purpose || node.primary_category
     if (!grouped.has(key)) grouped.set(key, [])
     grouped.get(key).push(node)
   }
   const names = [...grouped.keys()].sort()
   return names.map((name, index) => {
     const items = grouped.get(name).sort((a, b) => b.stars - a.stars || a.id.localeCompare(b.id))
-    const field = FIELDS[name] ?? { ...FIELDS['AI Apps'], color: colorOf(name) }
+    const field = purposeFields[name] ?? FIELDS[name] ?? { ...FIELDS['AI Apps'], color: colorOf(name) }
     let { x, y, rx, ry, label } = field
     if (names.length === 1) {
       x = .5
@@ -154,7 +170,7 @@ export function focusPoints(selected, related, width, height) {
   if (!selected) return []
   const compact = width < 600
   const centre = { x: width / 2, y: height / 2 }
-  const make = (node, x, y, r, weight) => ({ id: node.id, node, color: colorOf(node.primary_category), x, y, r, weight })
+  const make = (node, x, y, r, weight) => ({ id: node.id, node, color: colorOf(node.purpose || node.primary_category), x, y, r, weight })
   const positions = [make(selected, centre.x, centre.y, compact ? 8 : 10)]
   const count = related.length
   for (const [i, { node, weight }] of related.entries()) {

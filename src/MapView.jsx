@@ -33,7 +33,7 @@ function useDimensions(ref) {
   return size
 }
 
-export default function MapView({ results, selected, related, choose, setCategory, back, reset, children }) {
+export default function MapView({ results, selected, related, mode, relationCount, linked, choose, setCategory, back, reset, children }) {
   const area = useRef(null)
   const canvas = useRef(null)
   const controls = useRef(null)
@@ -162,6 +162,7 @@ export default function MapView({ results, selected, related, choose, setCategor
     }
   }, [scene, width, height, focus])
 
+  const relationTitle = mode === 'together' ? '함께 쓰는 도구' : '비슷한 도구'
   const count = selected ? related.length : results.nodes.length
   const totalStars = useMemo(() => shown.nodes.reduce((sum, n) => sum + n.stars, 0), [shown])
   return (
@@ -169,7 +170,7 @@ export default function MapView({ results, selected, related, choose, setCategor
       {children}
       <div className="sky" ref={area}>
         <canvas tabIndex={0} ref={canvas} role="img"
-          aria-label={selected ? selected.id + ' 관련 저장소 지도' : num(count) + '개 저장소의 분야별 지도'}
+          aria-label={selected ? selected.id + ' 관련 저장소 지도' : num(count) + '개 저장소의 용도별 지도'}
           aria-describedby="map-guide" />
         <span className="sr-only" id="map-guide">
           방향키로 이동하고 더하기와 빼기 키로 확대하거나 축소하세요. Home 키로 전체 지도를 봅니다. 모든 항목은 저장소 목록에서도 선택할 수 있습니다.
@@ -177,7 +178,7 @@ export default function MapView({ results, selected, related, choose, setCategor
         {hover && <div className="star-tip" aria-hidden="true" style={{
           left: Math.max(94, Math.min(width - 94, hover.x)), top: hover.y < 68 ? hover.y + 24 : hover.y - 67,
         }}>
-          <b>{hover.node.id}</b><span><Icon name="star" size={13} /> {num(hover.node.stars)} · {hover.node.primary_category}</span>
+          <b>{hover.node.id}</b><span><Icon name="star" size={13} /> {num(hover.node.stars)} · {hover.node.task || hover.node.primary_category}</span>
         </div>}
         {!shown.nodes.length && <div className="empty-map">
           <Icon name="search" size={32} />
@@ -190,14 +191,20 @@ export default function MapView({ results, selected, related, choose, setCategor
           <button className="info-toggle" aria-expanded={showStats} onClick={() => setShowStats(!showStats)}
             onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setShowStats(false) } }}>
             <Icon name="hand" size={17} />
-            {num(count)}개 {selected ? '관련 저장소' : '저장소'}
+            {selected ? relationTitle + ' ' + num(count) + (count < relationCount ? '/' + num(relationCount) : '') + '개' : num(count) + '개 저장소'}
           </button>
           <span className="map-hint">드래그로 이동 · 휠로 확대</span>
           {showStats && <div className="pop stats-pop" ref={revealLegend}>
-            <b>{selected ? '현재 필터' : '표시 중인 저장소'}</b>
-            <p>저장소 {num(shown.nodes.length)}개 · 연결 {num(shown.links.length)}개</p>
-            <p>별 합계 {num(totalStars)}개</p>
-            <p className="muted">색은 대표 분야입니다. {selected ? '중앙은 선택한 저장소이며 큰 주변 점일수록 관계 순위가 높습니다.' : '분야별로 별이 많은 저장소를 크게 표시합니다. 연결은 일부만 표시합니다.'} 분야 필터에는 보조 분야도 포함됩니다.</p>
+            <b>{selected ? relationTitle : '표시 중인 저장소'}</b>
+            {selected ? <p>{num(relationCount)}개 중 현재 페이지의 {num(count)}개를 표시합니다. 현재 목록 밖의 도구도 포함될 수 있습니다.</p> :
+              <><p>저장소 {num(shown.nodes.length)}개 · 연결 {num(shown.links.length)}개</p>
+                <p>별 합계 {num(totalStars)}개</p></>}
+            <p className="muted">색은 주 용도입니다. {selected ?
+              mode === 'together' ? '설명에 나온 연동, 전용 도구와 활용 예시를 별이 많은 순서로 보여줍니다.' :
+                '가운데가 선택한 저장소입니다. 같은 작업에서 기술·기능·토픽이 겹치는 정도를 비교합니다.' :
+              linked ? '용도별로 별이 많은 저장소를 크게 표시합니다. 함께 쓰는 도구의 연결만 보여줍니다.' :
+                '용도별로 별이 많은 저장소를 크게 표시합니다. 비슷한 도구와 함께 쓰는 도구의 연결 일부를 보여줍니다.'}
+              {selected && ' 현재 페이지에서 관계 순위가 높은 도구를 크게 표시합니다.'}</p>
           </div>}
         </div>
         <div className="zoom" role="group" aria-label="지도 크기">

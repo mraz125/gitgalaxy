@@ -145,3 +145,20 @@ for (const [target, args] of [['public', ['--check']], ['dist', []]]) {
     })
   }
 }
+
+test('the production build can precompute the purpose and technology index without changing v1 links', t => {
+  const root = fixture(t)
+  for(const name of ['discovery','purposes','technologies','graphUtils','similarity','integrations']) {
+    copyFileSync(new URL('../src/'+name+'.js',import.meta.url),join(root,'src',name+'.js'))
+  }
+  const data = snapshot()
+  writeSnapshot(root,'dist',data)
+  const result = pack(root,'--discovery')
+  assert.equal(result.status,0,result.stderr)
+  const atlas = JSON.parse(readFileSync(join(root,'dist/data/atlas.json')))
+  assert.equal(atlas.version,1)
+  assert.deepEqual(atlas.links,[[1,0,3.25]])
+  assert.equal(atlas.discovery.generated_at,data.graph.generated_at)
+  assert.deepEqual(atlas.discovery.rows.map(row=>row[0]),data.repos.map(n=>n.id))
+  assert.ok(atlas.discovery.rows[0].includes('RAG'))
+})

@@ -1,6 +1,6 @@
 import { packGraph, unpackGraph } from './payload.js'
 
-export async function loadSnapshot({ base, request = fetch, signal, compact = true, expected } = {}) {
+export async function loadSnapshot({ base, request = fetch, signal, compact = true, expected, prepare } = {}) {
   async function read(name) {
     const file = base + 'data/' + name + '.json'
     const response = await request(file, { cache: 'no-cache', signal })
@@ -12,7 +12,7 @@ export async function loadSnapshot({ base, request = fetch, signal, compact = tr
     if (!graph.nodes.length || !Number.isFinite(stamp) || stamp > Date.now() || (expected && stamp < Date.parse(expected))) {
       throw new Error('Invalid or outdated snapshot')
     }
-    return graph
+    return prepare ? prepare(graph, data.discovery) : graph
   }
   if (compact) {
     try {

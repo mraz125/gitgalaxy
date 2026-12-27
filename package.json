@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node scripts/pack.mjs",
+    "build": "vite build && node scripts/pack.mjs --discovery",
     "test": "node --test",
     "test:data": "python3 -m unittest discover -s test -p 'test_*.py'",
     "preview": "vite preview",

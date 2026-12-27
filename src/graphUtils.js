@@ -1,3 +1,6 @@
+import { matchIntents } from './purposes.js'
+import { TECH_ALIASES } from './technologies.js'
+
 export function normalizeRepoQuery(input) {
   const query = String(input ?? '').trim().toLowerCase()
   const path = query.replace(/^(?:(?:https?:)?\/\/)?(?:www\.)?github\.com\//, '')
@@ -18,16 +21,20 @@ export function filterGraphByCategory(graph, activeCategory = 'All') {
   return filterGraph(graph, { category: activeCategory })
 }
 
-export function filterGraph(graph, { category = 'All', language = 'All', minStars = 0 } = {}) {
+export function filterGraph(graph, { category = 'All', language = 'All', minStars = 0, linked, purpose, task, tags = [] } = {}) {
   if (!graph) return null
 
   const nodes = graph.nodes.filter((node) =>
     (category === 'All' || node.categories?.includes(category)) &&
+    (!linked || node.companions > 0) &&
+    (!purpose || node.group === purpose) && (!task || node.taskId === task || node.also?.includes(task)) &&
+    tags.every(tag => node.tags?.includes(tag)) &&
     (language === 'All' || (node.language || 'Unknown') === language) &&
     (node.stars || 0) >= minStars,
   )
   const allowed = new Set(nodes.map((node) => node.id))
   const links = graph.links.filter((link) =>
+    (!linked || link.kind === 'together') &&
     allowed.has(getEndpointId(link.source)) && allowed.has(getEndpointId(link.target)),
   )
   return { ...graph, nodes, links }
@@ -70,18 +77,29 @@ function matchRepositories(nodes, input) {
 
   // A pasted GitHub URL names one project even if filters hide it.
   const exactLink = /^(?:(?:https?:)?\/\/)?(?:www\.)?github\.com\//i.test(String(input).trim()) && query.includes('/')
+  const intents = new Set(matchIntents(query))
+  const required = intents.size ? ['LLM','MCP','RAG','OCR'].filter(tag => query.includes(tag.toLowerCase())) : []
+  const techniques = new Set(Object.keys(TECH_ALIASES).filter(tag =>
+    tag.toLowerCase() === query || TECH_ALIASES[tag].some(a => a.toLowerCase() === query)))
+  const abbreviation = !intents.size && techniques.size > 0 && /^[a-z]{2,4}$/.test(query)
   const contains = (value) => String(value ?? '').toLowerCase().includes(query)
   for (const node of nodes) {
     const id = node.id.toLowerCase()
     if (id === query) {
       exact = node
+    } else if (abbreviation && node.taskId) {
+      // For a technical abbreviation, "storage" is not a RAG match.
+      if (node.name?.toLowerCase() === query || node.tags?.some(tag => techniques.has(tag))) partial.push(node)
     } else if (!exactLink && (
       id.includes(query) ||
       contains(node.name) ||
       contains(node.owner) ||
       contains(node.language || 'Unknown') ||
       ((!node.language || node.language === 'Unknown') && contains('미지정')) ||
-      node.categories?.some(contains) ||
+      ((intents.has(node.taskId) || node.also?.some(task => intents.has(task))) &&
+        required.every(tag => node.tags?.includes(tag))) ||
+      (!intents.size && node.tags?.some(tag => techniques.has(tag) || contains(tag))) ||
+      (!node.taskId && node.categories?.some(contains)) ||
       node.topics?.some(contains)
     )) {
       partial.push(node)

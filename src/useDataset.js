@@ -1,3 +1,4 @@
+import { prepareDiscovery } from './discovery.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { loadSnapshot } from './snapshot.js'
 import { isStale } from './viewState.js'
@@ -36,7 +37,7 @@ export default function useDataset() {
           return
         }
       }
-      const data = await loadSnapshot({ base, compact: import.meta.env.PROD, signal, expected })
+      const data = await loadSnapshot({ base, compact: import.meta.env.PROD, signal, expected, prepare: prepareDiscovery })
       if (signal.aborted) return
       current.current = data
       setGraph(data)

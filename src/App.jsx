@@ -5,7 +5,8 @@ import MapView from './MapView.jsx'
 import RepositoryPane from './RepositoryPane.jsx'
 import Search from './Search.jsx'
 import useDataset from './useDataset.js'
-import { getCategoryCounts, getLanguageCounts, getRelatedRepositories, getSearchMatches } from './graphUtils.js'
+import { facets, recommendations } from './discovery.js'
+import { PURPOSES } from './purposes.js'
 import { DEFAULT_VIEW, parseView, readSaved, SAVED_KEY, viewURL, writeSaved } from './viewState.js'
 import { formatTime, num, pageOf, mapResults, orderResults } from './results.js'
 
@@ -26,9 +27,10 @@ function Timestamp({ graph, stale, status, update }) {
       <Icon name="clock" size={20} /><time dateTime={graph.generated_at}>{formatTime(graph.generated_at)}</time>
     </button>
     {open && <div className="pop time-pop">
-      <h3>데이터 업데이트</h3>
+      <h2>데이터 업데이트</h2>
       <strong>{formatTime(graph.generated_at, true)}</strong>
-      <p>{num(graph.nodes.length)}개 저장소 · 연결 {num(graph.links.length)}개</p>
+      <p>{num(graph.nodes.length)}개 저장소</p>
+      <p>비슷한 도구 {num(graph.stats.similar)}쌍 · 함께 쓰는 도구 {num(graph.stats.together)}쌍</p>
       <p>공개 사이트의 데이터 수집은 매일 오전 9시(한국 시간)로 예약되어 있습니다.</p>
       {location.protocol !== 'file:' && stale && <p className="waiting">최근 예약 시각 이후의 데이터가 없습니다. GitHub 실행이나 게시가 늦어질 수 있습니다.</p>}
       <p className="muted">별 {num(graph.min_stars)}개 이상인 AI 관련 공개 저장소와 별도 검토한 프로젝트를 보여줍니다.</p>
@@ -58,40 +60,32 @@ function Explorer({ dataset }) {
     timer.current = setTimeout(() => setNotice(''), 3000)
   }, [])
 
-  const { category, language, minStars, query, saved, sort } = view
+  const { category, language, minStars, query, saved, sort, purpose, task, linked } = view
+  const tagKey = JSON.stringify(view.tags || [])
+  const criteria = useMemo(() => ({
+    category, language, minStars, query, saved, purpose, task, linked, tags:JSON.parse(tagKey),
+  }), [category, language, minStars, query, saved, purpose, task, linked, tagKey])
   const activeSaves = saved ? savedIds : NO_SAVES
   const catalog = useMemo(() => ({
     ids: new Set(graph.nodes.map(node => node.id.toLowerCase())),
-    categories: getCategoryCounts(graph.nodes),
-    languages: getLanguageCounts(graph.nodes),
     max: graph.nodes.reduce((highest, node) => Math.max(node.stars, highest), 0),
   }), [graph])
   const unavailable = useMemo(() => activeSaves.filter(id => !catalog.ids.has(id.toLowerCase())), [catalog, activeSaves])
-  const results = useMemo(() => mapResults(graph, {category, language, minStars, query, saved}, activeSaves),
-    [graph, category, language, minStars, query, saved, activeSaves])
+  const results = useMemo(() => mapResults(graph, criteria, activeSaves), [graph, criteria, activeSaves])
+  const options = useMemo(() => facets(graph.nodes, criteria, activeSaves), [graph, criteria, activeSaves])
   const ranked = useMemo(() => orderResults(results, sort), [results, sort])
   const selected = useMemo(() => view.selectedId && results.filtered.nodes.find(n =>
     n.id.toLowerCase() === view.selectedId.toLowerCase()), [view.selectedId, results])
-  const related = useMemo(() => getRelatedRepositories(results.filtered, selected?.id), [results, selected])
+  const relations = useMemo(() => ({
+    similar: recommendations(graph, selected?.id, 'similar'),
+    together: recommendations(graph, selected?.id, 'together'),
+  }), [graph, selected])
+  const mode = view.rel || 'similar'
+  const [relationPage, setRelationPage] = useState(1)
+  const relationInfo = useMemo(() => pageOf(relations[mode], relationPage, 12), [relations, mode, relationPage])
+  const related = relationInfo.rows
   const pageInfo = pageOf(ranked, view.page, PAGE_SIZE)
   const missing = !selected && view.selectedId
-
-  // Count the other filters in each menu, keeping zero-result choices available.
-  const { categories, languages } = useMemo(() => {
-    const options = (all, counts) => {
-      const byName = new Map(counts)
-      return all.map(([key]) => [key, byName.get(key) ?? 0])
-    }
-    const savedSet = new Set(activeSaves.map(id => id.toLowerCase()))
-    const pool = graph.nodes.filter(node => node.stars >= minStars && (!saved || savedSet.has(node.id.toLowerCase())))
-    const matches = query ? getSearchMatches(pool, query, Infinity) : pool
-    const byLang = language === 'All' ? matches : matches.filter(n => (n.language || 'Unknown') === language)
-    const byCategory = category === 'All' ? matches : matches.filter(n => n.categories.includes(category))
-    return {
-      categories: options(catalog.categories, getCategoryCounts(byLang)),
-      languages: options(catalog.languages, getLanguageCounts(byCategory)),
-    }
-  }, [graph, catalog, activeSaves, saved, minStars, query, language, category])
 
   useLayoutEffect(() => {
     if (view.page === pageInfo.page) return
@@ -107,7 +101,12 @@ function Explorer({ dataset }) {
     // opened directly on a detail page without an earlier list entry.
     const prior = history.state?.galaxyDepth || 0
     const depth = next.selectedId && (!selected || prior) ? prior + 1 : 0
-    history[replace ? 'replaceState' : 'pushState']({ galaxyDepth: depth }, '', url)
+    const state = { galaxyDepth: depth }
+    // A detail opened from a URL has no list in browser history. Carry the
+    // initial filters across companions that require a different purpose.
+    if (next.selectedId && !depth) state.listQuery = history.state?.listQuery ?? location.search
+    const nextState = replace && next.selectedId ? history.state : state
+    history[replace ? 'replaceState' : 'pushState'](nextState, '', url)
     setView(getView())
   }
 
@@ -118,17 +117,44 @@ function Explorer({ dataset }) {
       }
       history.replaceState({ ...history.state, origin }, '')
     }
-    navigate({ ...view, selectedId: node.id })
+    // A companion may lie outside the originating purpose or language.
+    // Keep the old filters on the history entry that owns the result list.
+    const outside = selected && !results.nodes.some(n => n.id === node.id)
+    const together = node.companions && (view.linked || (selected && mode === 'together'))
+    navigate({ ...(outside ? DEFAULT_VIEW : view), selectedId: node.id, rel: together ? 'together' : '' })
   }
 
   function back() {
     const depth = history.state?.galaxyDepth
     if (depth > 0) history.go(-depth)
-    else navigate({ ...view, selectedId: '' }, true)
+    else {
+      const list = parseView(history.state?.listQuery ?? location.search)
+      navigate({ ...list, selectedId: '', rel: '' }, true)
+    }
+  }
+
+  function setMode(rel) {
+    setRelationPage(1)
+    navigate({ ...view, rel }, true)
+  }
+
+  function selectPurpose(name) {
+    const group = Object.keys(PURPOSES).find(key => PURPOSES[key] === name)
+    change({ purpose: group === purpose ? '' : group, task:'', category:'All' })
+  }
+
+  function refine(patch) {
+    change(patch)
+    window.scrollTo(0, 0)
+  }
+
+  function explore(patch) {
+    navigate({ ...DEFAULT_VIEW, ...patch })
+    window.scrollTo(0, 0)
   }
 
   function change(patch) {
-    navigate({ ...view, selectedId: '', page: 1, ...patch })
+    navigate({ ...view, selectedId: '', rel: '', page: 1, ...patch })
     if ('page' in patch && mobile()) pane.current?.scrollIntoView({ block: 'start' })
   }
 
@@ -176,6 +202,7 @@ function Explorer({ dataset }) {
 
   useLayoutEffect(() => {
     const id = selected?.id || ''
+    setRelationPage(1)
     if (id) {
       pane.current.scrollTop = 0
       pane.current.querySelector('article')?.scrollTo(0, 0)
@@ -211,7 +238,7 @@ function Explorer({ dataset }) {
       <nav className="actions" aria-label="데이터와 저장 목록">
         <Timestamp {...dataset} />
         <button className="save-view" aria-label="저장됨" aria-pressed={view.saved} title="저장됨"
-          onClick={() => change({ ...DEFAULT_VIEW, saved: !view.saved })}>
+          onClick={() => navigate({ ...DEFAULT_VIEW, saved: !view.saved })}>
           <Icon name={view.saved ? 'bookmarkFilled' : 'bookmark'} size={21} /><span>저장됨</span>
           {savedIds.length > 0 && <sup>{num(savedIds.length)}</sup>}
         </button>
@@ -221,13 +248,14 @@ function Explorer({ dataset }) {
       </nav>
     </header>
     <main>
-      <MapView results={results} selected={selected} related={related} choose={choose} back={back}
-        setCategory={category => change({ category: view.category === category ? 'All' : category })} reset={reset}>
-        <FilterBar view={view} categories={categories} languages={languages} max={catalog.max} change={change}
-          reset={() => change({ ...DEFAULT_VIEW, sort, saved })} />
+      <MapView results={results} selected={selected} related={related} mode={mode} relationCount={relations[mode].length} linked={linked} choose={choose} back={back}
+        setCategory={selectPurpose} reset={reset}>
+        <FilterBar view={view} options={options} max={catalog.max} change={change}
+          reset={() => navigate({ ...DEFAULT_VIEW, sort, saved })} />
       </MapView>
       <RepositoryPane paneRef={pane} pageInfo={pageInfo} view={view} results={results} selected={selected}
-        missing={missing} related={related} choose={choose} back={back} change={change} reset={reset}
+        missing={missing} relations={relations} mode={mode} setMode={setMode} relationInfo={relationInfo}
+        setRelationPage={setRelationPage} refine={refine} explore={explore} choose={choose} back={back} change={change} reset={reset}
         toggle={toggle} savedIds={savedIds} unavailable={unavailable} notify={notify} />
     </main>
     <div className="toast" role="status">{notice}</div>

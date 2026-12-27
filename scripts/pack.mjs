@@ -8,7 +8,8 @@ import { packGraph, unpackGraph } from '../src/payload.js'
 // Validate the source snapshot before publishing, or pack Vite's built copy.
 const args = process.argv.slice(2)
 const checkOnly = args.length === 1 && args[0] === '--check'
-assert.ok(args.length === 0 || checkOnly, 'Usage: node scripts/pack.mjs [--check]')
+const discovery = args.length === 1 && args[0] === '--discovery'
+assert.ok(args.length === 0 || checkOnly || discovery, 'Usage: node scripts/pack.mjs [--check|--discovery]')
 const data = new URL(checkOnly ? '../public/data/' : '../dist/data/', import.meta.url)
 const [source, summaryText, reposText] = await Promise.all([
   readFile(new URL('graph.json', data), 'utf8'),
@@ -40,7 +41,12 @@ assert.ok(isDeepStrictEqual(Object.fromEntries(distribution), summary.primary_ca
   'Inconsistent primary category totals')
 
 // Keep the reference graph independent of the encoder and check the actual output bytes.
-const atlas = Buffer.from(JSON.stringify(packGraph(JSON.parse(source))) + '\n')
+const payload = packGraph(JSON.parse(source))
+if (discovery) {
+  const { packDiscovery } = await import('../src/discovery.js')
+  payload.discovery = packDiscovery(nodes, generated_at)
+}
+const atlas = Buffer.from(JSON.stringify(payload) + '\n')
 const restored = unpackGraph(JSON.parse(atlas.toString('utf8')))
 assert.ok(restored.generated_at === generated_at && restored.min_stars === min_stars &&
   isDeepStrictEqual(restored.stats, stats), 'Atlas metadata changed')

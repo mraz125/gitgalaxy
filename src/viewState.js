@@ -1,3 +1,6 @@
+import { PURPOSES, TASKS } from './purposes.js'
+import { TECHNOLOGIES } from './technologies.js'
+
 export const DEFAULT_VIEW = Object.freeze({
   category: 'All',
   language: 'All',
@@ -32,7 +35,16 @@ function filterName(value) {
 }
 
 function normalize(view) {
+  const tags = [...new Set(Array.isArray(view.tags) ? view.tags.filter(t => TECHNOLOGIES.includes(t)) : [])]
+  const task = typeof view.task === 'string' && Object.hasOwn(TASKS, view.task) ? view.task : ''
+  const purpose = !task && typeof view.purpose === 'string' && Object.hasOwn(PURPOSES, view.purpose) ? view.purpose : ''
+  const relation = isRepoId(view.selectedId) && view.rel === 'together'
   return {
+    ...(view.linked === true ? { linked:true } : {}),
+    ...(tags.length ? {tags} : {}),
+    ...(purpose ? {purpose} : {}),
+    ...(task ? {task} : {}),
+    ...(relation ? {rel:'together'} : {}),
     category: filterName(view.category),
     language: filterName(view.language),
     minStars: integer(view.minStars, 0),
@@ -48,6 +60,11 @@ export function parseView(search) {
   const params = new URLSearchParams(typeof search === 'string' ? search : '')
   return normalize({
     category: params.get('category'),
+    linked: params.get('linked') === '1',
+    purpose: params.get('purpose'),
+    task: params.get('task'),
+    tags: params.getAll('tag'),
+    rel: params.get('rel'),
     language: params.get('lang'),
     minStars: params.get('stars'),
     sort: params.get('sort'),
@@ -62,6 +79,11 @@ export function viewURL(view, pathname = '/') {
   const path = typeof pathname === 'string' && /^\/(?!\/)[^\\?#\p{Cc}]*$/u.test(pathname) ? pathname : '/'
   const current = normalize(view ?? DEFAULT_VIEW)
   const params = new URLSearchParams()
+  if (current.linked) params.set('linked', '1')
+  if (current.purpose) params.set('purpose', current.purpose)
+  if (current.task) params.set('task', current.task)
+  for (const tag of current.tags || []) params.append('tag', tag)
+  if (current.rel) params.set('rel', current.rel)
   if (current.category !== DEFAULT_VIEW.category) params.set('category', current.category)
   if (current.language !== DEFAULT_VIEW.language) params.set('lang', current.language)
   if (current.minStars) params.set('stars', current.minStars)

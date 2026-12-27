@@ -62,7 +62,7 @@ export default function Search({ nodes, query, choose, onQuery, inputRef }) {
       <button type="submit" className="search-go" aria-label="검색 실행"><Icon name="search" size={21} /></button>
       <input type="text" role="combobox" ref={inputRef} aria-label="저장소 검색" name="q" value={value}
         autoComplete="off" autoCapitalize="none" spellCheck={false} enterKeyHint="search" maxLength={1024}
-        placeholder="저장소 이름 또는 GitHub URL 검색"
+        placeholder="용도, 저장소 이름, GitHub URL 검색"
         aria-autocomplete="list" aria-expanded={open} aria-controls={open ? 'matches' : undefined}
         aria-activedescendant={open && hits[index] ? 'hit-' + index : undefined}
         onCompositionStart={() => { composing.current = true }}
