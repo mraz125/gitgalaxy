@@ -2,70 +2,76 @@ name: Daily dataset update
 
 on:
   schedule:
-    - cron: '0 0 * * *'
+    - cron: '0 0 * * *' # 09:00 Asia/Seoul. GitHub can start this later.
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 concurrency:
-  group: daily-dataset-update
+  group: gitgalaxy-data
   cancel-in-progress: false
+  queue: max
 
 jobs:
-  update-dataset:
+  collect:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    timeout-minutes: 45
+    permissions:
+      contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: '24'
+          package-manager-cache: false
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Test the dataset collector
+        run: npm run test:data
 
-      - name: Update dataset
+      - name: Collect public repositories if due
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npm run update-data
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run update-data -- --if-due
 
-      - name: Build frontend
-        run: npm run build
+      - name: Verify all public files and the compact representation
+        run: node scripts/pack.mjs --check
 
-      - name: Commit changes if needed
+      - name: Commit a complete snapshot
         run: |
-          if [[ -n "$(git status --porcelain public/data)" ]]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add public/data
-            git commit -m "chore: refresh public dataset"
-            git push
+          git add -- public/data/graph.json public/data/repos.json public/data/summary.json
+          if ! git diff --cached --quiet; then
+            # A UI change can land while collection runs. Carry only the
+            # verified snapshot forward when its inputs are still identical.
+            git fetch --no-tags --depth=1 origin refs/heads/main
+            latest=$(git rev-parse FETCH_HEAD)
+            if [[ "$latest" != "$(git rev-parse HEAD)" ]]; then
+              if ! git diff --quiet HEAD "$latest" -- public/data data/manual-includes.json \
+                  package.json scripts/update_dataset.py scripts/pack.mjs src/payload.js .github/workflows/daily-update.yml; then
+                echo "::error::Collection inputs or snapshot changed on main"
+                exit 1
+              fi
+              git switch --detach "$latest"
+              git add -- public/data/graph.json public/data/repos.json public/data/summary.json
+            fi
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -m "chore: refresh public dataset"
+            git push origin HEAD:refs/heads/main
           fi
 
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: ./dist
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+  # Bot pushes do not trigger the regular push workflow. A same-day rerun
+  # can repair Pages without collecting the repositories a second time.
+  publish:
+    needs: collect
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/deploy-pages.yml

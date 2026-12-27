@@ -1,18 +1,9 @@
 export function normalizeRepoQuery(input) {
-  const trimmed = String(input || '').trim()
-  if (!trimmed) return ''
-
-  try {
-    const url = new URL(trimmed)
-    if (url.hostname.includes('github.com')) {
-      const parts = url.pathname.split('/').filter(Boolean)
-      if (parts.length >= 2) return `${parts[0]}/${parts[1]}`.toLowerCase()
-    }
-  } catch {
-    // Keep plain owner/repo values on the fast path.
-  }
-
-  return trimmed.replace(/^github\.com\//i, '').replace(/\/$/, '').toLowerCase()
+  const query = String(input ?? '').trim().toLowerCase()
+  const path = query.replace(/^(?:(?:https?:)?\/\/)?(?:www\.)?github\.com\//, '')
+  // Ignore a repository's branch, issue path, query string or fragment.
+  const repo = /^([a-z0-9-]+\/[a-z0-9._-]+)(?:[/?#]|$)/.exec(path)
+  return repo ? repo[1].replace(/\.git$/, '') : path.replace(/\/+$/, '')
 }
 
 export function getEndpointId(endpoint) {
@@ -24,124 +15,113 @@ export function getEndpointId(endpoint) {
 export function filterGraphByCategory(graph, activeCategory = 'All') {
   if (!graph) return null
   if (activeCategory === 'All') return graph
-
-  const allowed = new Set(
-    graph.nodes.filter((node) => node.categories?.includes(activeCategory)).map((node) => node.id),
-  )
-
-  return {
-    ...graph,
-    nodes: graph.nodes.filter((node) => allowed.has(node.id)),
-    links: graph.links.filter((link) => allowed.has(getEndpointId(link.source)) && allowed.has(getEndpointId(link.target))),
-  }
+  return filterGraph(graph, { category: activeCategory })
 }
 
 export function filterGraph(graph, { category = 'All', language = 'All', minStars = 0 } = {}) {
   if (!graph) return null
 
-  const categoryGraph = filterGraphByCategory(graph, category)
-  const allowed = new Set(
-    categoryGraph.nodes
-      .filter((node) => language === 'All' || (node.language || 'Unknown') === language)
-      .filter((node) => (node.stars || 0) >= minStars)
-      .map((node) => node.id),
+  const nodes = graph.nodes.filter((node) =>
+    (category === 'All' || node.categories?.includes(category)) &&
+    (language === 'All' || (node.language || 'Unknown') === language) &&
+    (node.stars || 0) >= minStars,
   )
-
-  return {
-    ...categoryGraph,
-    nodes: categoryGraph.nodes.filter((node) => allowed.has(node.id)),
-    links: categoryGraph.links.filter((link) => allowed.has(getEndpointId(link.source)) && allowed.has(getEndpointId(link.target))),
-  }
+  const allowed = new Set(nodes.map((node) => node.id))
+  const links = graph.links.filter((link) =>
+    allowed.has(getEndpointId(link.source)) && allowed.has(getEndpointId(link.target)),
+  )
+  return { ...graph, nodes, links }
 }
 
 export function getCategoryCounts(nodes = []) {
-  const counts = new Map([['All', nodes.length]])
+  const counts = new Map()
   for (const node of nodes) {
-    for (const category of node.categories || []) {
+    for (const category of new Set(node.categories || [])) {
       counts.set(category, (counts.get(category) || 0) + 1)
     }
   }
 
-  return [...counts.entries()].sort(([left], [right]) => {
-    if (left === 'All') return -1
-    if (right === 'All') return 1
-    return left < right ? -1 : left > right ? 1 : 0
-  })
+  const categories = [...counts.entries()].sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  )
+  return [['All', nodes.length], ...categories]
 }
 
-export function getLanguageCounts(nodes = [], limit = 8) {
+export function getLanguageCounts(nodes = [], limit = Infinity) {
   const counts = new Map()
   for (const node of nodes) {
     const language = node.language || 'Unknown'
     counts.set(language, (counts.get(language) || 0) + 1)
   }
 
-  return [['All', nodes.length], ...[...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, limit)]
+  const languages = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  return [['All', nodes.length], ...languages.slice(0, limit)]
+}
+
+function compareByStars(left, right) {
+  return (right.stars || 0) - (left.stars || 0) || left.id.localeCompare(right.id)
+}
+
+function matchRepositories(nodes, input) {
+  const query = normalizeRepoQuery(input)
+  const partial = []
+  let exact = null
+  if (!query) return { exact, partial }
+
+  // A pasted GitHub URL names one project even if filters hide it.
+  const exactLink = /^(?:(?:https?:)?\/\/)?(?:www\.)?github\.com\//i.test(String(input).trim()) && query.includes('/')
+  const contains = (value) => String(value ?? '').toLowerCase().includes(query)
+  for (const node of nodes) {
+    const id = node.id.toLowerCase()
+    if (id === query) {
+      exact = node
+    } else if (!exactLink && (
+      id.includes(query) ||
+      contains(node.name) ||
+      contains(node.owner) ||
+      contains(node.language || 'Unknown') ||
+      ((!node.language || node.language === 'Unknown') && contains('미지정')) ||
+      node.categories?.some(contains) ||
+      node.topics?.some(contains)
+    )) {
+      partial.push(node)
+    }
+  }
+  return { exact, partial }
 }
 
 export function findRepoByQuery(nodes = [], input = '') {
-  const normalized = normalizeRepoQuery(input)
-  if (!normalized) return null
-
-  const exact = nodes.find((node) => node.id.toLowerCase() === normalized)
-  if (exact) return exact
-
-  const matches = nodes.filter((node) => {
-    const fields = [
-      node.id,
-      node.name,
-      node.owner,
-      node.language,
-      ...(node.topics || []),
-      ...(node.categories || []),
-    ].map((value) => String(value || '').toLowerCase())
-
-    return fields.some((value) => value.includes(normalized))
-  })
-
-  return matches.length === 1 ? matches[0] : null
+  // Ambiguity depends on all matches, even when the UI shows one suggestion.
+  const { exact, partial } = matchRepositories(nodes, input)
+  return exact ?? (partial.length === 1 ? partial[0] : null)
 }
 
 export function getSearchMatches(nodes = [], input = '', limit = 8) {
-  const normalized = normalizeRepoQuery(input)
-  if (!normalized) return []
-
-  return nodes
-    .filter((node) => {
-      const id = node.id.toLowerCase()
-      const name = node.name.toLowerCase()
-      return id.includes(normalized) || name.includes(normalized)
-    })
-    .sort((left, right) => {
-      const leftExact = left.id.toLowerCase() === normalized ? 1 : 0
-      const rightExact = right.id.toLowerCase() === normalized ? 1 : 0
-      return rightExact - leftExact || (right.stars || 0) - (left.stars || 0) || left.id.localeCompare(right.id)
-    })
-    .slice(0, limit)
+  if (limit <= 0) return []
+  const { exact, partial } = matchRepositories(nodes, input)
+  partial.sort(compareByStars)
+  if (exact) partial.unshift(exact)
+  return partial.length <= limit ? partial : partial.slice(0, limit)
 }
 
 export function getFeaturedRepositories(graph, limit = 5) {
   if (!graph?.nodes?.length) return []
-
-  return [...graph.nodes]
-    .sort((left, right) => (right.stars || 0) - (left.stars || 0) || left.id.localeCompare(right.id))
-    .slice(0, limit)
+  return [...graph.nodes].sort(compareByStars).slice(0, limit)
 }
 
 export function getRelatedRepositories(graph, selectedId, limit = 12) {
   if (!graph || !selectedId) return []
 
   const nodesById = new Map(graph.nodes.map((node) => [node.id, node]))
-  return graph.links
-    .map((link) => {
-      const source = getEndpointId(link.source)
-      const target = getEndpointId(link.target)
-      if (source !== selectedId && target !== selectedId) return null
-      const targetId = source === selectedId ? target : source
-      const node = nodesById.get(targetId)
-      return node ? { node, weight: Number(link.weight || 0), source, target } : null
-    })
-    .filter(Boolean)
-    .sort((left, right) => right.weight - left.weight || left.node.id.localeCompare(right.node.id))
+  const related = []
+  for (const link of graph.links) {
+    const source = getEndpointId(link.source)
+    const target = getEndpointId(link.target)
+    if (source !== selectedId && target !== selectedId) continue
+    const node = nodesById.get(source === selectedId ? target : source)
+    if (node) related.push({ node, weight: Number(link.weight || 0), source, target })
+  }
+  return related
+    .sort((left, right) => right.weight - left.weight || (left.node.id < right.node.id ? -1 : left.node.id > right.node.id ? 1 : 0))
     .slice(0, limit)
 }

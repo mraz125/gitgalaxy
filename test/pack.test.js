@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import {
+  copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+function snapshot(generated_at = '2026-12-26T00:02:00+00:00') {
+  const nodes = [
+    {
+      id: 'orbit/Reader', owner: 'orbit', name: 'Reader', html_url: 'https://github.com/orbit/Reader',
+      stars: 980, language: 'Python', categories: ['RAG', 'LLM'], primary_category: 'RAG',
+      topics: ['rag'], description: '문서 검색', updated_at: '2026-12-25T08:00:00Z', homepage: null,
+    },
+    {
+      id: 'sky/agent', owner: 'sky', name: 'agent', html_url: 'https://github.com/sky/agent',
+      stars: 520, language: null, categories: ['Agents'], primary_category: 'Agents',
+      topics: [], description: null, updated_at: null, homepage: 'https://example.org',
+    },
+  ]
+  return {
+    graph: {
+      generated_at, min_stars: 500, nodes,
+      stats: { repo_count: 2, link_count: 1, category_count: 3 },
+      links: [{ source: 'sky/agent', target: 'orbit/Reader', weight: 3.25 }],
+    },
+    repos: structuredClone(nodes),
+    summary: {
+      generated_at, min_stars: 500, repo_count: 2,
+      primary_category_distribution: { RAG: 1, Agents: 1 },
+    },
+  }
+}
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'gitgalaxy-pack-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, 'package.json'), '{"type":"module"}')
+  for (const path of ['scripts/pack.mjs', 'src/payload.js']) {
+    mkdirSync(join(root, path.split('/')[0]))
+    copyFileSync(new URL(`../${path}`, import.meta.url), join(root, path))
+  }
+  return root
+}
+
+function writeSnapshot(root, target, data) {
+  const directory = join(root, target, 'data')
+  mkdirSync(directory, { recursive: true })
+  for (const [name, value] of Object.entries(data)) {
+    writeFileSync(join(directory, `${name}.json`), JSON.stringify(value, null, 2) + '\n')
+  }
+}
+
+// Also catch a same-content rewrite of the source files.
+function files(root) {
+  const result = new Map()
+  for (const path of readdirSync(root, { recursive: true })) {
+    const file = join(root, path)
+    const stat = statSync(file, { bigint: true })
+    if (stat.isFile()) result.set(path, [stat.mtimeNs, readFileSync(file)])
+  }
+  return result
+}
+
+function pack(root, ...args) {
+  const result = spawnSync(process.execPath, ['scripts/pack.mjs', ...args], {
+    cwd: root, encoding: 'utf8', timeout: 10_000,
+  })
+  assert.ifError(result.error)
+  assert.equal(result.signal, null)
+  return result
+}
+
+test('--check validates public/data without a build or any file writes', t => {
+  const root = fixture(t)
+  writeSnapshot(root, 'public', snapshot())
+  const before = files(root)
+  const result = pack(root, '--check')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(files(root), before)
+})
+
+test('default packing creates only a smaller dist/data/atlas.json from the built snapshot', t => {
+  const root = fixture(t)
+  writeSnapshot(root, 'public', snapshot())
+  const built = snapshot('2026-12-27T00:05:00Z')
+  writeSnapshot(root, 'dist', built)
+  const before = files(root)
+  const result = pack(root)
+  assert.equal(result.status, 0, result.stderr)
+  const after = files(root)
+  const atlasPath = join('dist', 'data', 'atlas.json')
+  assert.ok(after.delete(atlasPath), 'missing built atlas')
+  assert.deepEqual(after, before)
+  const bytes = readFileSync(join(root, atlasPath))
+  assert.ok(bytes.length < statSync(join(root, 'dist/data/graph.json')).size)
+  assert.deepEqual(JSON.parse(bytes), {
+    version: 1, generated_at: '2026-12-27T00:05:00Z', min_stars: 500,
+    stats: { repo_count: 2, link_count: 1, category_count: 3 },
+    nodes: [
+      ['orbit/Reader', 980, 'Python', ['RAG', 'LLM'], 'RAG', '문서 검색', ['rag'], '2026-12-25T08:00:00Z', null],
+      ['sky/agent', 520, null, ['Agents'], 'Agents', null, [], null, 'https://example.org'],
+    ],
+    links: [[1, 0, 3.25]],
+  })
+})
+
+const invalid = [
+  ['changed field with identical IDs', ({ repos }) => { repos[0].description = '다른 자료' }, /repos\.json/],
+  ['reordered repositories', ({ repos }) => { repos.reverse() }, /repos\.json/],
+  ['stale summary date', ({ summary }) => { summary.generated_at = '2026-12-25T00:02:00Z' }, /timestamp/i],
+  ['matching invalid dates', ({ summary, graph }) => {
+    summary.generated_at = graph.generated_at = '2026-13-01T00:00:00Z'
+  }, /timestamp/i],
+  ['wrong summary count', ({ summary }) => { summary.repo_count = 1 }, /repositor/i],
+  ['wrong graph count', ({ graph }) => { graph.stats.repo_count = 1 }, /repositor/i],
+  ['wrong star threshold', ({ summary }) => { summary.min_stars = 100 }, /threshold/i],
+  ['uncounted secondary category', ({ graph }) => { graph.stats.category_count = 2 }, /category/i],
+  ['wrong category totals with correct sum', ({ summary }) => {
+    summary.primary_category_distribution = { RAG: 2 }
+  }, /category/i],
+  ['wrong link count', ({ graph }) => { graph.stats.link_count = 0 }, /link count/i],
+  ['unknown endpoint', ({ graph }) => { graph.links[0].target = 'missing/repo' }, /endpoint/i],
+  ['repository name lost on compact round trip', ({ graph, repos }) => {
+    graph.nodes[0].name = repos[0].name = 'InconsistentName'
+  }, /name/i],
+]
+
+for (const [target, args] of [['public', ['--check']], ['dist', []]]) {
+  for (const [reason, corrupt, error] of invalid) {
+    test(`${target} validation rejects ${reason} without replacing any files`, t => {
+      const root = fixture(t)
+      const data = snapshot()
+      corrupt(data)
+      writeSnapshot(root, target, data)
+      writeSnapshot(root, target === 'public' ? 'dist' : 'public', snapshot())
+      writeFileSync(join(root, 'dist/data/atlas.json'), '{"previous":true}\n')
+      const before = files(root)
+      const result = pack(root, ...args)
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, error)
+      assert.deepEqual(files(root), before)
+    })
+  }
+}

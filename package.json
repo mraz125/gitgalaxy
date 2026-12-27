@@ -5,19 +5,19 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/pack.mjs",
     "test": "node --test",
+    "test:data": "python3 -m unittest discover -s test -p 'test_*.py'",
     "preview": "vite preview",
     "update-data": "python3 scripts/update_dataset.py",
     "review-report": "python3 scripts/local_review_candidates.py"
   },
   "dependencies": {
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "react-force-graph-2d": "^1.27.0"
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "vite": "^5.4.10",
-    "@vitejs/plugin-react": "^4.3.3"
+    "@vitejs/plugin-react": "^4.3.3",
+    "vite": "^5.4.10"
   }
 }
