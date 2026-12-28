@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Icon } from './Icons.jsx'
 import { Picker } from './FilterBar.jsx'
 import { colorOf } from './galaxy.js'
@@ -159,16 +159,24 @@ function Related({ node, choose, relations, mode, setMode, relationInfo, setRela
 function Details({ node, back, saved, toggle, notify, refine, tags = [], ...discovery }) {
   const { mode } = discovery
   const [url, setURL] = useState('')
-  async function copyLink() {
-    // Share a portable repository URL without the sender's search or saved view.
-    const local = location.protocol === 'file:'
-    const link = local ? 'https://github.com/' + node.id :
-      new URL(viewURL({ selectedId: node.id, rel:mode }, location.pathname), location.href).href
+  const local = location.protocol === 'file:'
+  const repository = 'https://github.com/' + node.id
+  // Only a selected repository and relationship mode belong in a shared link.
+  const permalink = local ? repository :
+    new URL(viewURL({ selectedId: node.id, rel:mode }, location.pathname), location.href).href
+  // Permission dialogs may resolve after a newer click or navigation.
+  const copyRequest = useRef(0)
+  useEffect(() => () => { copyRequest.current++ }, [])
+  async function copyAddress(link) {
+    const request = ++copyRequest.current
+    setURL('')
+    notify('')
     try {
       await navigator.clipboard.writeText(link)
-      notify(local ? 'GitHub 저장소 링크를 복사했어요.' : '저장소 지도 링크를 복사했어요.')
+      if (request !== copyRequest.current) return
+      notify(link === repository ? 'GitHub 주소를 복사했어요.' : '지도 링크를 복사했어요.')
     } catch {
-      setURL(link)
+      if (request === copyRequest.current) setURL(link)
     }
   }
   const topics = node.topics || []
@@ -176,19 +184,25 @@ function Details({ node, back, saved, toggle, notify, refine, tags = [], ...disc
     <header className="pane-head detail-head">
       <button className="back" onClick={back}><Icon name="chevronLeft" size={20} />목록으로</button>
       <span>
-        <button className="icon-btn" title="링크 복사" aria-label="링크 복사" onClick={copyLink}><Icon name="link" size={21} /></button>
+        <button className="copy-repo" onClick={() => copyAddress(repository)}>
+          <Icon name="copy" size={16} />GitHub 주소 복사
+        </button>
+        {!local && <button className="icon-btn" title="지도 링크 복사" aria-label="지도 링크 복사"
+          onClick={() => copyAddress(permalink)}><Icon name="link" size={21} /></button>}
         <button className="icon-btn" title={saved ? '저장 취소' : '이 저장소 저장'} aria-label={saved ? '저장 취소' : '이 저장소 저장'}
           aria-pressed={saved} onClick={() => toggle(node.id)}><Icon name={saved ? 'bookmarkFilled' : 'bookmark'} size={21} /></button>
       </span>
     </header>
     <article className="detail-body">
-      {url && <label className="share-input">링크를 선택해 복사하세요
-        <input type="text" autoFocus readOnly onFocus={e => e.target.select()} value={url} /></label>}
+      {url && <label className="share-input" key={url}>
+        {url === repository ? 'GitHub 주소' : '지도 링크'}를 선택해 복사하세요
+        <input type="text" autoFocus readOnly onFocus={e => e.target.select()}
+          onClick={e => e.target.select()} value={url} /></label>}
       <div className="identity">
         <Avatar node={node} />
         <div><h2>{node.name}</h2><span className="owner">{node.owner}</span></div>
         <a className="github-link" aria-label="GitHub 저장소 보기" title="GitHub에서 보기"
-          href={'https://github.com/' + node.id} target="_blank" rel="noreferrer">
+          href={repository} target="_blank" rel="noreferrer">
           <Icon name="github" size={19} />GitHub<Icon name="external" size={14} />
         </a>
       </div>
