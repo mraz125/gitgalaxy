@@ -14,7 +14,7 @@ export const DEFAULT_VIEW = Object.freeze({
 
 export const SAVED_KEY = 'gitgalaxy:saved:v1'
 
-function isRepoId(value) {
+export function isRepoId(value) {
   return typeof value === 'string' &&
     /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/i.test(value)
 }
@@ -34,12 +34,20 @@ function filterName(value) {
   return name && !/[<>]/.test(name) ? name : 'All'
 }
 
+// Page links shared before the size control shipped used eight rows.
+export const pageSizeFor = view => view.pageSize || (view.page > 1 ? 8 : 24)
+export const defaultSort = query => query?.trim() ? 'relevance' : 'stars'
+
 function normalize(view) {
+  const query = text(view.query, 1024).trim()
+  const pageSize = integer(view.pageSize, 0)
+  const sort = ['stars', 'updated', 'name', 'week', 'month'].includes(view.sort) ? view.sort : defaultSort(query)
   const tags = [...new Set(Array.isArray(view.tags) ? view.tags.filter(t => TECHNOLOGIES.includes(t)) : [])]
   const task = typeof view.task === 'string' && Object.hasOwn(TASKS, view.task) ? view.task : ''
   const purpose = !task && typeof view.purpose === 'string' && Object.hasOwn(PURPOSES, view.purpose) ? view.purpose : ''
   const relation = isRepoId(view.selectedId) && view.rel === 'together'
   return {
+    ...(view.names === true && query ? {names:true} : {}),
     ...(view.linked === true ? { linked:true } : {}),
     ...(tags.length ? {tags} : {}),
     ...(purpose ? {purpose} : {}),
@@ -48,9 +56,10 @@ function normalize(view) {
     category: filterName(view.category),
     language: filterName(view.language),
     minStars: integer(view.minStars, 0),
-    sort: ['stars', 'updated', 'name'].includes(view.sort) ? view.sort : DEFAULT_VIEW.sort,
+    sort,
+    ...([8,24,48].includes(pageSize) ? {pageSize} : {}),
     page: integer(view.page, 1),
-    query: text(view.query, 1024),
+    query,
     selectedId: isRepoId(view.selectedId) ? view.selectedId : '',
     saved: view.saved === true,
   }
@@ -60,6 +69,7 @@ export function parseView(search) {
   const params = new URLSearchParams(typeof search === 'string' ? search : '')
   return normalize({
     category: params.get('category'),
+    names: params.get('names') === '1',
     linked: params.get('linked') === '1',
     purpose: params.get('purpose'),
     task: params.get('task'),
@@ -69,6 +79,7 @@ export function parseView(search) {
     minStars: params.get('stars'),
     sort: params.get('sort'),
     page: params.get('page'),
+    pageSize: params.get('size'),
     query: params.get('q'),
     selectedId: params.get('repo'),
     saved: params.get('saved') === '1',
@@ -79,6 +90,7 @@ export function viewURL(view, pathname = '/') {
   const path = typeof pathname === 'string' && /^\/(?!\/)[^\\?#\p{Cc}]*$/u.test(pathname) ? pathname : '/'
   const current = normalize(view ?? DEFAULT_VIEW)
   const params = new URLSearchParams()
+  if (current.names) params.set('names', '1')
   if (current.linked) params.set('linked', '1')
   if (current.purpose) params.set('purpose', current.purpose)
   if (current.task) params.set('task', current.task)
@@ -87,7 +99,8 @@ export function viewURL(view, pathname = '/') {
   if (current.category !== DEFAULT_VIEW.category) params.set('category', current.category)
   if (current.language !== DEFAULT_VIEW.language) params.set('lang', current.language)
   if (current.minStars) params.set('stars', current.minStars)
-  if (current.sort !== DEFAULT_VIEW.sort) params.set('sort', current.sort)
+  if (current.sort !== defaultSort(current.query)) params.set('sort', current.sort)
+  if (current.pageSize && (current.pageSize !== 24 || current.page > 1)) params.set('size', current.pageSize)
   if (current.page > 1) params.set('page', current.page)
   if (current.query) params.set('q', current.query)
   if (current.selectedId) params.set('repo', current.selectedId)
@@ -115,14 +128,48 @@ function uniqueIds(ids) {
   return [...unique.values()]
 }
 
-export function readSaved(storage) {
+function storedIds(storage) {
   try {
     const source = storage === undefined ? globalThis.localStorage : storage
-    const ids = JSON.parse(source.getItem(SAVED_KEY))
-    return Array.isArray(ids) ? uniqueIds(ids) : []
+    const raw = source.getItem(SAVED_KEY)
+    if (raw === null) return []
+    const ids = JSON.parse(raw)
+    return Array.isArray(ids) ? uniqueIds(ids) : null
   } catch {
-    return []
+    return null
   }
+}
+
+export function readSaved(storage) {
+  return storedIds(storage) ?? []
+}
+
+// Carry only this tab's unsaved changes over the latest stored snapshot.
+// Replaying the entire visible list would restore deletions from other tabs.
+function reconcileSaved(latest, previous) {
+  if (latest === null) return previous ?? { base: [], ids: [] }
+  if (!previous || previous.base === previous.ids) return { base: latest, ids: latest }
+  const keys = ids => new Set(ids.map(id => id.toLowerCase()))
+  const original = keys(previous.base)
+  const visible = keys(previous.ids)
+  const additions = previous.ids.filter(id => !original.has(id.toLowerCase()))
+  const retained = latest.filter(id => !original.has(id.toLowerCase()) || visible.has(id.toLowerCase()))
+  return { base: latest, ids: uniqueIds([...retained, ...additions]) }
+}
+
+export function syncSaved(storage, previous) {
+  return reconcileSaved(storedIds(storage), previous)
+}
+
+export function editSaved(storage, previous, { add = [], remove, tooLarge }) {
+  // Read again in case the other tab's storage event is still queued.
+  const latest = storedIds(storage)
+  const { base, ids: current } = reconcileSaved(latest, previous)
+  const ids = remove ? current.filter(id => id.toLowerCase() !== remove.toLowerCase())
+    : uniqueIds([...current, ...add])
+  if (!remove && tooLarge?.(ids)) return { overflow: true, saved: false, ids: current, base }
+  const saved = latest !== null && writeSaved(storage, ids)
+  return { ids, base: saved ? ids : base, added: ids.length - current.length, saved }
 }
 
 export function writeSaved(storage, ids) {

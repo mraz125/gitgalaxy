@@ -75,7 +75,7 @@ function pack(root, ...args) {
 
 test('--check validates public/data without a build or any file writes', t => {
   const root = fixture(t)
-  writeSnapshot(root, 'public', snapshot())
+  addActivity(root, 'public', snapshot())
   const before = files(root)
   const result = pack(root, '--check')
   assert.equal(result.status, 0, result.stderr)
@@ -134,7 +134,8 @@ for (const [target, args] of [['public', ['--check']], ['dist', []]]) {
       const root = fixture(t)
       const data = snapshot()
       corrupt(data)
-      writeSnapshot(root, target, data)
+      if (target === 'public') addActivity(root, target, data)
+      else writeSnapshot(root, target, data)
       writeSnapshot(root, target === 'public' ? 'dist' : 'public', snapshot())
       writeFileSync(join(root, 'dist/data/atlas.json'), '{"previous":true}\n')
       const before = files(root)
@@ -152,7 +153,7 @@ test('the production build can precompute the purpose and technology index witho
     copyFileSync(new URL('../src/'+name+'.js',import.meta.url),join(root,'src',name+'.js'))
   }
   const data = snapshot()
-  writeSnapshot(root,'dist',data)
+  addActivity(root,'dist',data)
   const result = pack(root,'--discovery')
   assert.equal(result.status,0,result.stderr)
   const atlas = JSON.parse(readFileSync(join(root,'dist/data/atlas.json')))
@@ -161,4 +162,68 @@ test('the production build can precompute the purpose and technology index witho
   assert.equal(atlas.discovery.generated_at,data.graph.generated_at)
   assert.deepEqual(atlas.discovery.rows.map(row=>row[0]),data.repos.map(n=>n.id))
   assert.ok(atlas.discovery.rows[0].includes('RAG'))
+})
+
+function addActivity(root, target, data) {
+  copyFileSync(new URL('../scripts/activity.mjs',import.meta.url),join(root,'scripts/activity.mjs'))
+  mkdirSync(join(root,'data'))
+  const record = {
+    version:1, generated_at:data.graph.generated_at,
+    repos:{'orbit/Reader':[42,'MIT',10,2,null],'sky/agent':[55,'NOASSERTION',5,0,null]},
+    history:[{started_at:'2026-12-26T00:00:00Z',stars:{42:980,55:520}}],
+  }
+  data.summary.collection_started_at = record.history[0].started_at
+  data.summary.activity_version = 1
+  writeSnapshot(root,target,data)
+  writeFileSync(join(root,'data/activity.json'),JSON.stringify(record))
+}
+test('build injects identical activity into both loading paths and exposes only projected fields',t=>{
+  const root = fixture(t)
+  addActivity(root,'dist',snapshot())
+  for(const name of ['discovery','purposes','technologies','graphUtils','similarity','integrations']) {
+    copyFileSync(new URL('../src/'+name+'.js',import.meta.url),join(root,'src',name+'.js'))
+  }
+  const out = pack(root,'--discovery')
+  assert.equal(out.status,0,out.stderr)
+  const [atlas, raw] = ['atlas','graph'].map(n=>JSON.parse(readFileSync(join(root,'dist/data/'+n+'.json'))))
+  assert.deepEqual(atlas.activity.rows,[['orbit/Reader','MIT',10,2,null,null,null],['sky/agent','NOASSERTION',5,0,null,null,null]])
+  assert.deepEqual(raw.activity,atlas.activity)
+  assert.deepEqual(raw.nodes,snapshot().repos)
+  assert.ok(!Object.hasOwn(atlas.activity,'history'))
+})
+test('activity-aware checks reject missing, stale or inconsistent history and never touch input files', t=>{
+  const root=fixture(t)
+  addActivity(root,'public',snapshot())
+  const before=files(root)
+  const ok=pack(root,'--check')
+  assert.equal(ok.status,0,ok.stderr)
+  assert.deepEqual(files(root),before)
+  const path = join(root,'data/activity.json')
+  const data = readFileSync(path,'utf8')
+  for(const invalid of [data.replace('00:02:00','00:01:00'),data.replace('980','981'),'{}',null]) {
+    if (invalid === null) rmSync(path)
+    else writeFileSync(path,invalid)
+    const result=pack(root,'--check')
+    assert.notEqual(result.status,0)
+    assert.match(result.stderr,/activity/i)
+  }
+})
+
+test('deployment with a legacy data day still requires one intact activity source without duplicate keys', t=>{
+  const root=fixture(t)
+  addActivity(root,'public',snapshot())
+  const target = join(root,'public/data/summary.json')
+  const summary = JSON.parse(readFileSync(target))
+  delete summary.activity_version
+  writeFileSync(target,JSON.stringify(summary))
+  const path=join(root,'data/activity.json')
+  const original=readFileSync(path,'utf8')
+  assert.equal(pack(root,'--check').status,0)
+  for (const invalid of [original.replace('"42":980','"42":1,"42":980'), original.replace('"version":1','"version":2,"version":1'),null]) {
+    if (invalid===null) rmSync(path)
+    else writeFileSync(path,invalid)
+    const output=pack(root,'--check')
+    assert.notEqual(output.status,0,'the production validator accepted a missing or ambiguous activity source')
+    assert.match(output.stderr,/activity/i)
+  }
 })

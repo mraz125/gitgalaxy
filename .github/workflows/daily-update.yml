@@ -45,20 +45,20 @@ jobs:
 
       - name: Commit a complete snapshot
         run: |
-          git add -- public/data/graph.json public/data/repos.json public/data/summary.json
+          git add -- public/data/graph.json public/data/repos.json public/data/summary.json data/activity.json
           if ! git diff --cached --quiet; then
             # A UI change can land while collection runs. Carry only the
             # verified snapshot forward when its inputs are still identical.
             git fetch --no-tags --depth=1 origin refs/heads/main
             latest=$(git rev-parse FETCH_HEAD)
             if [[ "$latest" != "$(git rev-parse HEAD)" ]]; then
-              if ! git diff --quiet HEAD "$latest" -- public/data data/manual-includes.json \
-                  package.json scripts/update_dataset.py scripts/pack.mjs src/payload.js .github/workflows/daily-update.yml; then
+              if ! git diff --quiet HEAD "$latest" -- public/data data/activity.json data/manual-includes.json \
+                  package.json scripts/update_dataset.py scripts/pack.mjs scripts/activity.mjs src/payload.js .github/workflows/daily-update.yml; then
                 echo "::error::Collection inputs or snapshot changed on main"
                 exit 1
               fi
               git switch --detach "$latest"
-              git add -- public/data/graph.json public/data/repos.json public/data/summary.json
+              git add -- public/data/graph.json public/data/repos.json public/data/summary.json data/activity.json
             fi
             git -c user.name="github-actions[bot]" \
                 -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \

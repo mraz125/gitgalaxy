@@ -70,7 +70,7 @@ test('bad link values fall back independently without clearing valid search stat
     'page=2.5&stars=100oops&repo=owner%2Frepo%2Fextra',
     'page=3oops&stars=2.5&sort=NAME',
   ]) {
-    assert.deepEqual(parseView('?q=RAG&' + invalid), { ...defaults, query: 'RAG' }, invalid)
+    assert.deepEqual(parseView('?q=RAG&' + invalid), { ...defaults, query: 'RAG', sort:'relevance' }, invalid)
   }
 })
 

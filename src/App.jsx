@@ -7,34 +7,37 @@ import Search from './Search.jsx'
 import useDataset from './useDataset.js'
 import { facets, recommendations } from './discovery.js'
 import { PURPOSES } from './purposes.js'
-import { DEFAULT_VIEW, parseView, readSaved, SAVED_KEY, viewURL, writeSaved } from './viewState.js'
+import { DEFAULT_VIEW, defaultSort, editSaved, pageSizeFor, parseView, SAVED_KEY, syncSaved, viewURL } from './viewState.js'
+import { bookmarkLimitExceeded } from './bookmarks.js'
 import { formatTime, num, pageOf, mapResults, orderResults } from './results.js'
 
 const source = 'https://github.com/mraz125/gitgalaxy'
 const getView = () => parseView(window.location.search)
 const mobile = () => window.matchMedia('(max-width: 759px)').matches
 
-// A shared page always refers to the same records, independent of screen height.
-const PAGE_SIZE = 8
 const NO_SAVES = []
 
-function Timestamp({ graph, stale, status, update }) {
+function Timestamp({ graph, stale, status, update, cached }) {
+  const fixed = location.protocol === 'file:'
+  const note = fixed ? '고정본' : status === 'error' ? '확인 실패' : stale ? '갱신 대기' : cached ? '확인 중' : ''
   const [open, setOpen] = useState(false)
   const ref = useDismiss(open, () => setOpen(false))
   return <div ref={ref} className="timestamp">
     <button type="button" className={'time-btn' + (stale ? ' stale' : '')} onClick={() => setOpen(!open)}
-      aria-expanded={open} aria-label={'데이터 업데이트 ' + formatTime(graph.generated_at, true)}>
-      <Icon name="clock" size={20} /><time dateTime={graph.generated_at}>{formatTime(graph.generated_at)}</time>
+      aria-expanded={open} aria-label={['데이터 업데이트', formatTime(graph.generated_at, true),note].filter(Boolean).join(' ')}>
+      <Icon name="clock" size={20} /><time dateTime={graph.generated_at}>{formatTime(graph.generated_at)}</time>{' '}
+      {note && <small className={'data-status' + (!fixed && (stale || status === 'error') ? ' waiting' : '')}>{note}</small>}
     </button>
     {open && <div className="pop time-pop">
       <h2>데이터 업데이트</h2>
       <strong>{formatTime(graph.generated_at, true)}</strong>
       <p>{num(graph.nodes.length)}개 저장소</p>
       <p>비슷한 도구 {num(graph.stats.similar)}쌍 · 함께 쓰는 도구 {num(graph.stats.together)}쌍</p>
-      <p>공개 사이트의 데이터 수집은 매일 오전 9시(한국 시간)로 예약되어 있습니다.</p>
-      {location.protocol !== 'file:' && stale && <p className="waiting">최근 예약 시각 이후의 데이터가 없습니다. GitHub 실행이나 게시가 늦어질 수 있습니다.</p>}
+      <p>별 개수는 표시된 수집 시점 기준입니다. 매일 오전 9시(한국 시간)에 수집이 예약되며, 수집과 게시가 끝나면 바뀝니다.</p>
+      {!fixed && stale && <p className="waiting">화면에 표시된 자료는 최근 예약 시각 전에 수집됐습니다. GitHub 실행이나 게시가 늦어질 수 있습니다.</p>}
       <p className="muted">별 {num(graph.min_stars)}개 이상인 AI 관련 공개 저장소와 별도 검토한 프로젝트를 보여줍니다.</p>
-      {location.protocol === 'file:' ? <p>로컬 미리보기에는 위 시각의 데이터가 포함되어 있습니다. 자동 갱신은 공개 사이트에서만 지원합니다.</p> :
+      {cached && status === 'checking' && <p>저장한 자료를 먼저 보여드리고 새 버전을 확인하고 있습니다.</p>}
+      {fixed ? <p>로컬 미리보기에는 위 시각의 데이터가 포함되어 있습니다. 자동 갱신은 공개 사이트에서만 지원합니다.</p> :
       <button className="text-button" onClick={update} disabled={status === 'checking'}>
         <Icon name="refresh" size={15} /> {status === 'checking' ? '확인 중…' : '최신 데이터 확인'}
       </button>}
@@ -47,7 +50,8 @@ function Timestamp({ graph, stale, status, update }) {
 function Explorer({ dataset }) {
   const { graph } = dataset
   const [view, setView] = useState(getView)
-  const [savedIds, setSaved] = useState(() => readSaved())
+  const [savedState, setSaved] = useState(() => syncSaved())
+  const savedIds = savedState.ids
   const [notice, setNotice] = useState('')
   const input = useRef(null)
   const pane = useRef(null)
@@ -60,11 +64,11 @@ function Explorer({ dataset }) {
     timer.current = setTimeout(() => setNotice(''), 3000)
   }, [])
 
-  const { category, language, minStars, query, saved, sort, purpose, task, linked } = view
+  const { category, language, minStars, query, names, saved, sort, purpose, task, linked } = view
   const tagKey = JSON.stringify(view.tags || [])
   const criteria = useMemo(() => ({
-    category, language, minStars, query, saved, purpose, task, linked, tags:JSON.parse(tagKey),
-  }), [category, language, minStars, query, saved, purpose, task, linked, tagKey])
+    category, language, minStars, query, names, saved, purpose, task, linked, tags:JSON.parse(tagKey),
+  }), [category, language, minStars, query, names, saved, purpose, task, linked, tagKey])
   const activeSaves = saved ? savedIds : NO_SAVES
   const catalog = useMemo(() => ({
     ids: new Set(graph.nodes.map(node => node.id.toLowerCase())),
@@ -84,15 +88,16 @@ function Explorer({ dataset }) {
   const [relationPage, setRelationPage] = useState(1)
   const relationInfo = useMemo(() => pageOf(relations[mode], relationPage, 12), [relations, mode, relationPage])
   const related = relationInfo.rows
-  const pageInfo = pageOf(ranked, view.page, PAGE_SIZE)
+  const pageSize = pageSizeFor(view)
+  const pageInfo = pageOf(ranked, view.page, pageSize)
   const missing = !selected && view.selectedId
 
   useLayoutEffect(() => {
     if (view.page === pageInfo.page) return
-    const next = { ...view, page: pageInfo.page }
+    const next = { ...view, pageSize, page: pageInfo.page }
     history.replaceState(history.state, '', viewURL(next, location.pathname))
     setView(next)
-  }, [view, pageInfo.page])
+  }, [view, pageInfo.page, pageSize])
 
   function navigate(next, replace = false) {
     const url = viewURL(next, location.pathname)
@@ -154,7 +159,7 @@ function Explorer({ dataset }) {
   }
 
   function change(patch) {
-    navigate({ ...view, selectedId: '', rel: '', page: 1, ...patch })
+    navigate({ ...view, selectedId: '', rel: '', pageSize, page: 1, ...patch })
     if ('page' in patch && mobile()) pane.current?.scrollIntoView({ block: 'start' })
   }
 
@@ -163,17 +168,29 @@ function Explorer({ dataset }) {
     window.scrollTo(0, 0)
   }
 
+  function applyBookmarks(change) {
+    const result = editSaved(undefined, savedState, { ...change, tooLarge:bookmarkLimitExceeded })
+    if (result.overflow) return false
+    setSaved({ base: result.base, ids: result.ids })
+    if (!result.saved) notify('기존 목록을 확인하거나 저장할 수 없어 이 탭에서만 유지됩니다.')
+    else if (change.remove) notify('저장을 취소했어요.')
+    else if (change.importing) notify('저장 목록에 ' + num(result.added) + '개를 추가했어요.')
+    else notify('이 브라우저에 저장했어요.')
+    return true
+  }
+
   function toggle(id) {
-    const matches = value => value.toLowerCase() === id.toLowerCase()
-    const next = savedIds.some(matches) ? savedIds.filter(value => !matches(value)) : [...savedIds, id]
-    setSaved(next)
-    if (!writeSaved(undefined, next)) notify('브라우저 저장이 차단돼 이 탭에서만 유지됩니다.')
-    else notify(next.length > savedIds.length ? '이 브라우저에 저장했어요.' : '저장을 취소했어요.')
+    const exists = savedIds.some(value => value.toLowerCase() === id.toLowerCase())
+    if (!applyBookmarks(exists ? { remove:id } : { add:[id] })) {
+      notify('저장 목록이 1 MiB를 넘어 더 추가할 수 없어요.')
+    }
   }
 
   useEffect(() => {
     const pop = () => { returning.current = true; setView(getView()) }
-    const saved = e => { if (e.key === SAVED_KEY || e.key === null) setSaved(readSaved()) }
+    const saved = e => {
+      if (e.key === SAVED_KEY || e.key === null) setSaved(previous => syncSaved(undefined, previous))
+    }
     const initial = history.scrollRestoration
     history.scrollRestoration = 'manual'
     window.addEventListener('storage', saved)
@@ -234,12 +251,12 @@ function Explorer({ dataset }) {
       <h1><a className="brand" href={location.pathname} onClick={e => { e.preventDefault(); reset() }}>
         <Logo size={47} />GitGalaxy</a></h1>
       <Search key={view.selectedId + '|' + view.saved} nodes={results.searchable} query={view.query}
-        inputRef={input} choose={choose} onQuery={query => change({ query })} />
+        inputRef={input} choose={choose} onQuery={query => change({ query, names:false, sort:defaultSort(query) })} />
       <nav className="actions" aria-label="데이터와 저장 목록">
         <Timestamp {...dataset} />
-        <button className="save-view" aria-label="저장됨" aria-pressed={view.saved} title="저장됨"
-          onClick={() => navigate({ ...DEFAULT_VIEW, saved: !view.saved })}>
-          <Icon name={view.saved ? 'bookmarkFilled' : 'bookmark'} size={21} /><span>저장됨</span>
+        <button className="save-view" aria-label={'저장됨' + (savedIds.length ? ' ' + num(savedIds.length) : '')} aria-pressed={view.saved} title="저장됨"
+          onClick={() => navigate({ ...DEFAULT_VIEW, pageSize, saved: !view.saved })}>
+          <Icon name={view.saved ? 'bookmarkFilled' : 'bookmark'} size={21} /><span>저장됨</span>{' '}
           {savedIds.length > 0 && <sup>{num(savedIds.length)}</sup>}
         </button>
         <a href={source} className="source" aria-label="GitGalaxy GitHub 저장소" title="GitHub" target="_blank" rel="noreferrer">
@@ -251,12 +268,12 @@ function Explorer({ dataset }) {
       <MapView results={results} selected={selected} related={related} mode={mode} relationCount={relations[mode].length} linked={linked} choose={choose} back={back}
         setCategory={selectPurpose} reset={reset}>
         <FilterBar view={view} options={options} max={catalog.max} change={change}
-          reset={() => navigate({ ...DEFAULT_VIEW, sort, saved })} />
+          reset={() => navigate({ ...DEFAULT_VIEW, sort, saved, pageSize })} />
       </MapView>
       <RepositoryPane paneRef={pane} pageInfo={pageInfo} view={view} results={results} selected={selected}
         missing={missing} relations={relations} mode={mode} setMode={setMode} relationInfo={relationInfo}
         setRelationPage={setRelationPage} refine={refine} explore={explore} choose={choose} back={back} change={change} reset={reset}
-        toggle={toggle} savedIds={savedIds} unavailable={unavailable} notify={notify} />
+        pageSize={pageSize} mergeBookmarks={add => applyBookmarks({add, importing:true})} toggle={toggle} savedIds={savedIds} unavailable={unavailable} notify={notify} />
     </main>
     <div className="toast" role="status">{notice}</div>
   </div>
@@ -264,11 +281,17 @@ function Explorer({ dataset }) {
 
 export default function App() {
   const dataset = useDataset()
+  const [waiting, setWaiting] = useState(false)
+  useEffect(() => {
+    if (dataset.graph) return
+    const timer = setTimeout(() => setWaiting(true), 360)
+    return () => clearTimeout(timer)
+  }, [!!dataset.graph])
   if (dataset.graph) return <Explorer dataset={dataset} />
   const failed = dataset.status === 'error'
   return <div className="start" role={failed ? 'alert' : 'status'}>
     <div className="brand"><Logo size={50} />GitGalaxy</div>
-    <p>{failed ? '저장소 정보를 불러오지 못했어요.' : '저장소 지도를 불러오는 중…'}</p>
+    {(waiting || failed) && <p>{failed ? '저장소 정보를 불러오지 못했어요.' : '저장소 지도를 불러오는 중…'}</p>}
     {failed && <button className="text-button" onClick={dataset.update}><Icon name="refresh" />다시 시도</button>}
   </div>
 }

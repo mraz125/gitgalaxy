@@ -2,7 +2,7 @@ import { PURPOSES, TASKS, classifyPurpose, additionalTasks } from './purposes.js
 import { TECHNOLOGIES, techTags } from './technologies.js'
 import { integrationLinks } from './integrations.js'
 import { similarLinks } from './similarity.js'
-import { getLanguageCounts, getSearchMatches } from './graphUtils.js'
+import { getLanguageCounts, getSearchMatches, matchesRepoName } from './graphUtils.js'
 
 // A few records contain tens of thousands of characters of unrelated text.
 // Preserve their original text for readers, but use only names and topics
@@ -82,7 +82,8 @@ export function facets(nodes, view, savedIds) {
   const {query, saved, minStars, language, category, purpose, task, tags = []} = view
   const savedSet = new Set(savedIds.map(id => id.toLowerCase()))
   const pool = nodes.filter(n => (!view.linked || n.companions) && n.stars >= minStars && (!saved || savedSet.has(n.id.toLowerCase())))
-  const search = query ? getSearchMatches(pool, query, Infinity) : pool
+  const matches = query ? getSearchMatches(pool, query, Infinity) : pool
+  const search = view.names && query ? matches.filter(node=>matchesRepoName(node,query)) : matches
   const base = search.filter(n => category === 'All' || n.categories.includes(category))
   const matchPurpose = n => (!purpose || n.group === purpose) && (!task || n.taskId === task || n.also?.includes(task))
   const matchLanguage = n => language === 'All' || (n.language || 'Unknown') === language

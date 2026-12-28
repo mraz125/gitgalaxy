@@ -1,12 +1,12 @@
 // v1 uses the original node order as the link index. Never sort or round here.
 const VERSION = 1
 
-function metadata({ generated_at, min_stars, stats, nodes, links }) {
+function metadata({ generated_at, min_stars, stats, nodes, links, activity }) {
   if (!Number.isSafeInteger(min_stars) || min_stars < 0 || !Array.isArray(nodes) || !Array.isArray(links) ||
       stats?.repo_count !== nodes.length || stats?.link_count !== links.length) {
     throw new TypeError('Invalid graph collections or counts')
   }
-  return { generated_at, min_stars, stats }
+  return { generated_at, min_stars, stats, ...(activity !== undefined ? {activity} : {}) }
 }
 
 function isText(value) {
@@ -33,6 +33,50 @@ function indexNode(row, index, indices) {
 function checkedWeight(weight) {
   if (!Number.isFinite(weight)) throw new TypeError('Invalid link weight')
   return weight
+}
+
+export function timestamp(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:[0-5]\d)$/.test(value)) return NaN
+  const midnight = Date.parse(value.slice(0,10) + 'T00:00:00Z')
+  if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0,10) !== value.slice(0,10)) return NaN
+  return Date.parse(value)
+}
+
+// Calendar days in Seoul. Observations can start at different wall-clock times.
+export const kstDay = value => Math.floor((timestamp(value) + 9 * 3600_000) / 86400_000)
+
+export function validActivityFacts([,license,forks,open,pushed], generated) {
+  return (license === null || (typeof license === 'string' && /^[A-Za-z0-9][A-Za-z0-9.+-]{0,99}$/.test(license))) &&
+    Number.isSafeInteger(forks) && forks >= 0 && Number.isSafeInteger(open) && open >= 0 &&
+    (pushed === null || timestamp(pushed) <= generated)
+}
+
+// Keep the v1 node table readable by previous clients. Extra facts and deltas
+// have a dated, ordered side table. No numeric GitHub IDs are needed by the UI.
+function restoreActivity({activity, generated_at}, nodes) {
+  if (activity === undefined) return
+  if (!activity || Object.keys(activity).length !== 6 || !Array.isArray(activity.rows) ||
+      activity.rows.length !== nodes.length) throw new TypeError('Invalid activity table')
+  const {rows,started_at,first_at,week,month} = activity
+  const generated = timestamp(activity.generated_at)
+  const day = kstDay(started_at)
+  const current = activity.generated_at === generated_at
+  const baseline = (value, n) => value === null || (current && kstDay(value) === day - n && timestamp(value) >= timestamp(first_at))
+  if (!(timestamp(first_at) <= timestamp(started_at) && timestamp(started_at) <= generated &&
+        generated <= timestamp(generated_at)) || day - kstDay(first_at) > 30 ||
+      !baseline(week,7) || !baseline(month,30)) throw new TypeError('Invalid activity dates')
+  rows.forEach((row,index) => {
+    if (row === null && !current) return
+    const node = nodes[index]
+    const change = (base,value) => value === null || (base !== null && Number.isSafeInteger(value) &&
+      value <= node.stars && Number.isSafeInteger(node.stars - value))
+    if (!Array.isArray(row) || row.length !== 7 || row[0] !== node.id ||
+        !validActivityFacts(row, generated) || !change(week,row[5]) || !change(month,row[6])) {
+      throw new TypeError('Invalid activity row')
+    }
+    const [,license,forks,open,pushed,weekly,monthly] = row
+    node[current ? 'activity' : 'pastActivity'] = {license,forks,open,pushed,week:weekly,month:monthly}
+  })
 }
 
 export function packGraph(graph) {
@@ -71,6 +115,7 @@ export function unpackGraph(payload) {
       stars, language, categories, primary_category, description, topics, updated_at, homepage,
     }
   })
+  restoreActivity(header, nodes)
   function idAt(index) {
     if (!Number.isInteger(index) || index < 0 || index >= nodes.length) {
       throw new RangeError('Invalid link endpoint index')

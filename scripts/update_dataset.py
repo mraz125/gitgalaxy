@@ -280,6 +280,8 @@ def merge_repo(repos, category_hits, category, item, identities=None):
         item['category_scores'] = {}
         repos[full_name] = item
     current = repos[full_name]
+    if current.get('id') != item.get('id'):
+        raise ValueError('One repository name resolved to multiple GitHub IDs')
     current.setdefault('categories', [])
     current.setdefault('category_scores', {})
     if category not in current['categories']:
@@ -561,12 +563,172 @@ def validate_snapshot(graph, previous_count=0):
             raise ValueError(f'Invalid link weight at index {index}')
 
 
+KST = timezone(timedelta(hours=9))
+MAX_SAFE_INTEGER = (1 << 53) - 1
+
+
+def _activity_time(value):
+    # Keep only timezone-qualified timestamps that the published JS can read.
+    if not isinstance(value, str) or not re.fullmatch(
+            r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+            r'(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-5][0-9])', value):
+        raise ValueError('Invalid activity timestamp')
+    return _snapshot_time(value)
+
+
+def _count(value):
+    return type(value) is int and 0 <= value <= MAX_SAFE_INTEGER
+
+
+def _validate_activity(activity):
+    """Validate retained history independently of current repository names."""
+    if (not isinstance(activity, dict) or set(activity) != {'version', 'generated_at', 'repos', 'history'}
+            or type(activity['version']) is not int or activity['version'] != 1):
+        raise ValueError('Invalid activity version or fields')
+    generated = _activity_time(activity['generated_at'])
+    repos, history = activity['repos'], activity['history']
+    if (not isinstance(repos, dict) or not repos or not isinstance(history, list)
+            or not 1 <= len(history) <= 31):
+        raise ValueError('Invalid activity collections')
+
+    ids, names = set(), set()
+    for name, row in repos.items():
+        if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+', name)
+                or name.split('/')[1] in ('.', '..') or name.casefold() in names
+                or not isinstance(row, list) or len(row) != 5):
+            raise ValueError('Invalid or duplicate activity repository')
+        ident, license_id, forks, open_count, pushed = row
+        if (not _count(ident) or not ident or str(ident) in ids
+                or not _count(forks) or not _count(open_count)):
+            raise ValueError('Invalid or duplicate activity ID or count')
+        if license_id is not None and (not isinstance(license_id, str)
+                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.+-]{0,99}', license_id)):
+            raise ValueError('Invalid SPDX identifier')
+        if pushed is not None and _activity_time(pushed) > generated:
+            raise ValueError('Push time is later than the snapshot')
+        names.add(name.casefold())
+        ids.add(str(ident))
+
+    first = last = None
+    for entry in history:
+        if not isinstance(entry, dict) or set(entry) != {'started_at', 'stars'}:
+            raise ValueError('Invalid activity history fields')
+        start = _activity_time(entry['started_at'])
+        day = start.astimezone(KST).date()
+        if start > generated or (last is not None and day <= last):
+            raise ValueError('Activity dates must increase by Korean calendar day')
+        first, last = first or day, day
+        stars = entry['stars']
+        if not isinstance(stars, dict) or not stars:
+            raise ValueError('Missing activity star counts')
+        for key, value in stars.items():
+            if (not isinstance(key, str) or not re.fullmatch(r'[1-9][0-9]{0,15}', key)
+                    or int(key) > MAX_SAFE_INTEGER or not _count(value)):
+                raise ValueError('Invalid history ID or star count')
+    if (last - first).days > 30 or set(history[-1]['stars']) != ids:
+        raise ValueError('Activity history window or latest IDs do not match')
+
+
+def _match_activity(activity, nodes, summary):
+    """Tie the latest numeric IDs and star counts to this published snapshot."""
+    latest = activity['history'][-1]
+    if (activity['generated_at'] != summary.get('generated_at')
+            or latest['started_at'] != summary.get('collection_started_at')
+            or not isinstance(nodes, list) or len(nodes) != len(activity['repos'])
+            or type(summary.get('repo_count')) is not int or len(nodes) != summary['repo_count']):
+        raise ValueError('Activity summary does not match the snapshot')
+    seen = set()
+    for node in nodes:
+        name = node.get('id') if isinstance(node, dict) else None
+        if not isinstance(name, str) or name not in activity['repos'] or name in seen:
+            raise ValueError('Activity repository does not match the snapshot')
+        ident = activity['repos'][name][0]
+        if not _count(node.get('stars')) or node['stars'] != latest['stars'][str(ident)]:
+            raise ValueError('Activity stars do not match the snapshot')
+        seen.add(name)
+
+
+def build_activity(repos, graph, summary, previous=None):
+    """Use the very same response chosen for each published node. Never refetch."""
+    started = _activity_time(summary.get('collection_started_at'))
+    today = started.astimezone(KST).date()
+    history = []
+    if previous is not None:
+        _validate_activity(previous)
+        if _activity_time(previous['generated_at']) > started:
+            raise ValueError('Activity snapshot would move backwards')
+        history = [entry for entry in previous['history']
+                   if (today - _activity_time(entry['started_at']).astimezone(KST).date()).days <= 30]
+
+    rows, stars = {}, {}
+    nodes = graph.get('nodes')
+    if not isinstance(nodes, list) or not isinstance(repos, dict):
+        raise ValueError('Missing activity source')
+    for node in nodes:
+        name = node.get('id') if isinstance(node, dict) else None
+        item = repos.get(name) if isinstance(name, str) else None
+        if (not complete_repository(item) or not eligible(item) or item['full_name'] != name
+                or not {'license', 'forks_count', 'open_issues_count', 'pushed_at'} <= item.keys()):
+            raise ValueError('Missing or invalid activity source')
+        license_info = item['license']
+        if license_info is not None and (not isinstance(license_info, dict) or 'spdx_id' not in license_info):
+            raise ValueError('Missing license identifier')
+        license_id = None if license_info is None else license_info['spdx_id']
+        rows[name] = [item['id'], license_id, item['forks_count'], item['open_issues_count'], item['pushed_at']]
+        stars[str(item['id'])] = item['stargazers_count']
+
+    history.append({'started_at': summary['collection_started_at'], 'stars': stars})
+    activity = {'version': 1, 'generated_at': graph.get('generated_at'), 'repos': rows, 'history': history}
+    _validate_activity(activity)
+    _match_activity(activity, nodes, summary)
+    return activity
+
+
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('Duplicate fields in activity data')
+    return result
+
+
+def _previous_activity(previous):
+    # A detached output directory must never fall back to the checkout's data.
+    marked = 'activity_version' in previous
+    if marked and (type(previous['activity_version']) is not int or previous['activity_version'] != 1):
+        raise ValueError('Unknown activity version')
+    path = None
+    if PUBLIC_DATA.parts[-2:] == ('public', 'data'):
+        path = PUBLIC_DATA.parent.parent / 'data' / 'activity.json'
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ValueError('Unexpected activity path')
+    if path is None or not path.exists():
+        # The checkout always ships the seed, even before the first marked run.
+        if marked or PUBLIC_DATA == ROOT / 'public' / 'data':
+            raise ValueError('Missing activity data for this snapshot')
+        return None, None
+
+    activity = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_fields)
+    _validate_activity(activity)
+    generation = _activity_time(activity['generated_at'])
+    published = _activity_time(previous.get('generated_at'))
+    # During rollout a legacy collector can advance the public files past the
+    # verified seed. Preserve that gap instead of attributing stars to it.
+    if marked or generation >= published:
+        nodes = json.loads((PUBLIC_DATA / 'repos.json').read_text(encoding='utf-8'))
+        _match_activity(activity, nodes, previous)
+        graph = json.loads((PUBLIC_DATA / 'graph.json').read_text(encoding='utf-8'))
+        if (not isinstance(graph, dict) or graph.get('generated_at') != activity['generated_at']
+                or graph.get('nodes') != nodes):
+            raise ValueError('Previous graph disagrees with the activity snapshot')
+    return path, activity
+
+
 def previous_summary():
     path = PUBLIC_DATA / 'summary.json'
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
 
 
-def save_snapshot(graph, summary):
+def save_snapshot(graph, summary, repos=None):
     """Validate and stage all files first. Only complete snapshots are committed."""
     previous = previous_summary()
     validate_snapshot(graph, previous_count=previous.get('repo_count', 0))
@@ -581,37 +743,46 @@ def save_snapshot(graph, summary):
                 Counter(node['primary_category'] for node in graph['nodes']))):
         raise ValueError('Snapshot summary and graph do not match')
 
+    activity_path, previous_activity = _previous_activity(previous)
+    payloads = {PUBLIC_DATA / 'repos.json': graph['nodes'], PUBLIC_DATA / 'graph.json': graph}
+    if activity_path is not None:
+        payloads[activity_path] = build_activity(repos, graph, summary, previous_activity)
+        summary = {**summary, 'activity_version': 1}
+    elif 'activity_version' in summary:
+        raise ValueError('Cannot mark a snapshot without activity data')
+    payloads[PUBLIC_DATA / 'summary.json'] = summary
+
     PUBLIC_DATA.mkdir(parents=True, exist_ok=True)
-    payloads = {'repos.json': graph['nodes'], 'graph.json': graph, 'summary.json': summary}
     with TemporaryDirectory(dir=PUBLIC_DATA) as staging:
         folder = Path(staging)
-        for name, payload in payloads.items():
-            with (folder / name).open('w', encoding='utf-8') as handle:
-                json.dump(payload, handle, allow_nan=False, ensure_ascii=False, indent=2)
+        for path, payload in payloads.items():
+            options = {'separators': (',', ':')} if path == activity_path else {'indent': 2}
+            with (folder / path.name).open('w', encoding='utf-8') as handle:
+                json.dump(payload, handle, allow_nan=False, ensure_ascii=False, **options)
                 handle.write('\n')
+            if path.exists():
+                (folder / (path.name + '.old')).write_bytes(path.read_bytes())
 
         replaced = []
         try:
-            for name in payloads:
-                path = PUBLIC_DATA / name
-                old = folder / (name + '.old')
-                if path.exists():
-                    old.write_bytes(path.read_bytes())
-                os.replace(folder / name, path)
-                replaced.append((path, old))
-        except OSError:
+            for path in payloads:
+                os.replace(folder / path.name, path)
+                replaced.append((path, folder / (path.name + '.old')))
+        except BaseException:
             for path, old in reversed(replaced):
                 if old.exists():
                     os.replace(old, path)
                 else:
                     path.unlink(missing_ok=True)
             raise
+    return summary
 
 
 def main(if_due=False, now=None):
     started = now or datetime.now(timezone.utc)
     last = previous_summary()
     if if_due and not refresh_due(last.get('collection_started_at', last.get('generated_at')), started):
+        _previous_activity(last)
         print('No collection due. The next update is scheduled for 09:00 KST.')
         return
 
@@ -638,7 +809,7 @@ def main(if_due=False, now=None):
         'manual_include_count': len(load_manual_includes()) - skipped,
         'manual_skipped_count': skipped,
     }
-    save_snapshot(graph, summary)
+    summary = save_snapshot(graph, summary, repos)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
 

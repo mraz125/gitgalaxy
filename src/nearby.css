@@ -1,0 +1,24 @@
+.nearby-ring {
+  position:absolute; width:18px; height:18px; transform:translate(-50%,-50%);
+  border:1.5px solid white; border-radius:50%; pointer-events:none;
+}
+.nearby {
+  display:flex; flex-direction:column; position:absolute; z-index:5;
+  border:1px solid #485c7b; border-radius:12px; background:#10192b;
+  box-shadow:0 8px 28px #0009; font-size:14px; outline-offset:-2px;
+}
+.nearby-head {
+  flex:none; display:flex; align-items:center; gap:4px; padding:2px 3px 2px 12px;
+  border-bottom:1px solid var(--line);
+}
+.nearby-head b { margin-right:auto }
+.nearby-head span,.nearby-head button { color:var(--accent) }
+.nearby-head button { min-width:36px; min-height:38px; gap:3px; font-size:13px; padding:0 4px }
+.nearby ul { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; padding:3px }
+.nearby li button {
+  width:100%; text-align:left; justify-content:flex-start; min-height:44px; padding:7px 9px;
+  overflow-wrap:anywhere;
+}
+.nearby button { border-radius:7px; outline-offset:-2px }
+.nearby button:hover,.nearby button:focus-visible { background:#213457; color:white }
+.nearby li i { flex:none; width:9px; height:9px; border-radius:50% }

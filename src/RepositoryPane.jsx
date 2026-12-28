@@ -2,12 +2,60 @@ import React, { useState } from 'react'
 import { Icon } from './Icons.jsx'
 import { Picker } from './FilterBar.jsx'
 import { colorOf } from './galaxy.js'
-import { formatTime, languageName, num } from './results.js'
+import { formatTime, languageName, num, pageOf } from './results.js'
 import { taskSuggestions } from './discovery.js'
 import { TASKS, matchIntents } from './purposes.js'
+import BookmarkTransfer from './BookmarkTransfer.jsx'
+import { searchReason } from './graphUtils.js'
 import { viewURL } from './viewState.js'
 
-const SORTS = [['stars', '스타순'], ['updated', '최근 업데이트순'], ['name', '이름순']]
+const SORTS = [['stars', '스타순'], ['week', '7일 증가순'], ['month', '30일 증가순'], ['updated', '최근 업데이트순'], ['name', '이름순']]
+const SEARCH_SORTS = [['relevance','관련도순'], ...SORTS]
+const changeText = value => value == null ? '비교 불가' : (value > 0 ? '+' : '') + num(value)
+
+function Activity({ node, graph }) {
+  const facts = node.activity || node.pastActivity
+  const dates = graph.activity
+  const url = 'https://github.com/' + node.id
+  const license = facts?.license === 'NOASSERTION' ? '기타 · 원문 확인' : facts?.license || '미확인'
+  const metrics = facts && <dl>
+        <div><dt>라이선스</dt><dd>{license}</dd></div>
+        <div><dt>포크</dt><dd>{num(facts.forks)}</dd></div>
+        <div><dt>열린 이슈·PR</dt><dd>{num(facts.open)}</dd></div>
+        <div><dt>최근 푸시</dt><dd>{facts.pushed ? formatTime(facts.pushed, true) : '미확인'}</dd></div>
+      </dl>
+  return <section className="activity" aria-label="도입 정보">
+    {node.activity ? <>
+      {metrics}
+      {(dates.week || dates.month) && <div className="growth">
+        별 변화 {dates.week && <span>7일 {changeText(facts.week)}</span>}
+        {dates.month && <span>30일 {changeText(facts.month)}</span>}
+      </div>}
+    </> : node.pastActivity ? <details>
+      <summary>이 주소의 이전 기록 · {formatTime(dates.generated_at, true)}</summary>
+      <p className="previous-facts">이전 수집 당시의 정보입니다. 주소를 재사용했다면 지금과 다른 프로젝트일 수 있습니다.</p>
+      {metrics}
+    </details> : <p className="previous-facts">도입 정보가 아직 수집되지 않았습니다.</p>}
+    <nav aria-label="GitHub 활동">
+      {[['commits','커밋'],['releases','릴리스'],['graphs/contributors','기여자']].map(([path,title])=>
+        <a key={path} href={url+'/'+path} target="_blank" rel="noreferrer">{title}<Icon name="external" size={12}/></a>)}
+    </nav>
+  </section>
+}
+
+function GrowthSummary({ results, period }) {
+  const dates = results.filtered.activity
+  const days = period === 'week' ? 7 : 30
+  const compared = results.nodes.filter(node => node.activity?.[period] != null).length
+  if (!dates?.[period] || !compared) return <p className="growth-summary" role="status">
+    {days}일 전 비교 기록이 없어 별 개수순으로 표시합니다.
+    {dates && !dates[period] && <span>보유 기록 시작 {formatTime(dates.first_at, true)}</span>}
+  </p>
+  return <p className="growth-summary" role="status">
+    {num(compared)}개 비교 · {days}일간 별 순증감{compared < results.nodes.length ? ' · 비교 불가는 맨 뒤' : ''}
+    <span>수집 시작 {formatTime(dates[period])} → {formatTime(dates.started_at)}</span>
+  </p>
+}
 
 function Avatar({ node }) {
   const [failed, setFailed] = useState(false)
@@ -27,7 +75,7 @@ function Category({ node, matched }) {
   </span>
 }
 
-function Row({ node, choose, relation, outside, linked, matched }) {
+function Row({ node, choose, relation, outside, linked, matched, query, period }) {
   return <li>
     <button className="repo-row" data-id={node.id} onClick={() => choose(node, relation ? 'related' : 'row')}>
       <Avatar node={node} />
@@ -42,7 +90,11 @@ function Row({ node, choose, relation, outside, linked, matched }) {
         {relation && <span className="reason">{relation.reason}</span>}
         {outside && <span className="outside">현재 목록 밖의 도구</span>}
       </span>
-      {!relation && <span className="stars"><Icon name="star" size={16} /><span className="sr-only">별 </span>{num(node.stars)}</span>}
+      {!relation && <span className="rank-facts">
+        <span className="stars"><Icon name="star" size={16} /><span className="sr-only">별 </span>{num(node.stars)}</span>
+        {query && <small className="match-reason">{searchReason(node,query)}</small>}
+        {period && <small className="gain" data-known={node.activity?.[period] != null}>{changeText(node.activity?.[period])}</small>}
+      </span>}
     </button>
     {relation?.quote && <details className="evidence">
       <summary>근거 보기</summary>
@@ -77,8 +129,8 @@ function Related({ node, choose, relations, mode, setMode, relationInfo, setRela
         </button>)}
     </div>
     {rows.length ? <>
-      <p className="relation-guide">{similar ? '같은 작업을 하는 도구 중 기술·기능·토픽이 비슷한 순서입니다.' :
-        '저장소 설명에 나온 연동, 전용 도구와 활용 예시입니다. 버전별 호환성은 확인이 필요합니다.'}</p>
+      <p className="relation-guide">{similar ? '같은 작업을 하는 도구를 기술·기능·토픽이 비슷한 순으로 보여줍니다. 동점이면 별이 많은 순입니다.' :
+        '저장소 설명에 나온 연동 도구와 활용 예시를 별이 많은 순으로 보여줍니다. 버전별 호환성은 확인이 필요합니다.'}</p>
       <ul key={mode + page}>{rows.map(item =>
         <Row key={item.node.id} node={item.node} choose={choose} relation={item} outside={!inList.has(item.node.id)} />,
       )}</ul>
@@ -162,14 +214,37 @@ function Details({ node, back, saved, toggle, notify, refine, tags = [], ...disc
           <div className="topics">{topics.map(t => <span key={t}>{t}</span>)}</div>
         </details>}
       </div>
+      <Activity node={node} graph={discovery.results.filtered} />
       <Related node={node} {...discovery} />
     </article>
   </>
 }
 
+function Unavailable({ ids, toggle }) {
+  const [open,setOpen] = useState(false)
+  const [requested,setRequested] = useState(1)
+  const {rows,page,pages} = pageOf(ids,requested,20)
+  return <details className="unavailable" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>현재 데이터에 없는 저장소 {num(ids.length)}개</summary>
+    {open && <>
+      {pages > 1 && <nav className="pages" aria-label="미수집 저장소 페이지">
+        <button aria-label="이전 미수집 페이지" disabled={page===1} onClick={()=>setRequested(page-1)}><Icon name="chevronLeft" /></button>
+        <span aria-live="polite">{page} / {num(pages)}</span>
+        <button aria-label="다음 미수집 페이지" disabled={page===pages} onClick={()=>setRequested(page+1)}><Icon name="chevronRight" /></button>
+      </nav>}
+      <ul>{rows.map(id => <li key={id}>
+        <span>{id}</span><button className="text-button" onClick={() => toggle(id)} aria-label={id + ' 저장 취소'}>저장 취소</button>
+      </li>)}</ul>
+    </>}
+  </details>
+}
+
 export default function RepositoryPane({ pageInfo, view, results, selected, missing, relations, mode, setMode, relationInfo, setRelationPage, explore, refine,
-  choose, back, change, reset, toggle, savedIds, unavailable, notify, paneRef }) {
+  choose, back, change, reset, toggle, savedIds, unavailable, notify, paneRef, pageSize, mergeBookmarks }) {
+  const sorts = view.query ? SEARCH_SORTS : SORTS
+  const period = ['week','month'].includes(view.sort) ? view.sort : ''
   const { page, pages, rows } = pageInfo
+  const hasChanges = period && results.nodes.some(n => n.activity?.[period] != null)
   const matched = view.task ? [view.task] : matchIntents(view.query)
   const emptySaved = view.saved && !savedIds.length
   return <aside className="pane" aria-label={selected ? '저장소 상세' : '저장소 목록'} ref={paneRef} tabIndex={-1} id="repositories">
@@ -184,21 +259,35 @@ export default function RepositoryPane({ pageInfo, view, results, selected, miss
             onClick={() => change({linked:!view.linked})}>
             <i className="checkbox">{view.linked && <Icon name="check" size={13} />}</i>연동 있음
           </button>
-          <Picker label="정렬" icon="sort" value={view.sort} options={SORTS}
-            onChange={sort => change({ sort, page: 1 })}>{SORTS.find(([key]) => key === view.sort)[1]}</Picker>
+          <Picker label="정렬" icon="sort" value={view.sort} options={sorts}
+            onChange={sort => change({ sort, page: 1 })}>{sorts.find(([key]) => key === view.sort)[1]}</Picker>
         </header>
-        {view.saved && unavailable.length > 0 && <details className="unavailable">
-          <summary>현재 데이터에 없는 저장소 {num(unavailable.length)}개</summary>
-          <ul>{unavailable.map(id => <li key={id}>
-            <span>{id}</span><button className="text-button" onClick={() => toggle(id)} aria-label={id + ' 저장 취소'}>저장 취소</button>
-          </li>)}</ul>
-        </details>}
+        {view.query && (view.names || (results.nameCount > 0 && results.nameCount < results.matchCount)) &&
+          <div className="name-scope">
+            <button aria-label="이름만 보기" aria-pressed={!!view.names} onClick={()=>change({names:!view.names})}>
+              <i className="checkbox">{view.names && <Icon name="check" size={13} />}</i>
+              이름만 보기
+            </button>
+            <span>전체 {num(results.matchCount)}개 중 {num(results.nameCount)}개</span>
+          </div>}
+        {view.saved && <BookmarkTransfer savedIds={savedIds} onMerge={mergeBookmarks} />}
+        {period && results.nodes.length > 0 && <GrowthSummary results={results} period={period} />}
+        {view.saved && unavailable.length > 0 && <Unavailable ids={unavailable} toggle={toggle} />}
         {!!missing && <p className="missing" role="status">
           이 조건에서 {missing} 저장소를 찾을 수 없어요. <button onClick={reset}>전체 보기</button>
         </p>}
         {rows.length ? <>
-          <ul className="ranked" key={JSON.stringify([page, view.sort, view.category, view.purpose, view.task, view.tags, view.linked, view.language, view.minStars, view.query, view.saved])}>{rows.map(node => <Row key={node.id} node={node} choose={choose} linked={view.linked} matched={matched} />)}</ul>
-          <nav className="pages" aria-label="결과 페이지">
+          <ul className="ranked" key={JSON.stringify([page, pageSize, view.names, view.sort, view.category, view.purpose, view.task, view.tags, view.linked, view.language, view.minStars, view.query, view.saved])}>{rows.map(node => <Row key={node.id} node={node} choose={choose} linked={view.linked} matched={matched} query={view.query} period={hasChanges ? period : undefined} />)}</ul>
+          <nav className="pages result-pages" aria-label="결과 페이지">
+            <label className="page-size">
+              <select aria-label="페이지당 개수" value={pageSize} onChange={e => {
+                const size = Number(e.target.value)
+                change({pageSize:size, page:Math.floor((page - 1) * pageSize / size) + 1})
+              }}>
+                {[8,24,48].map(count=><option key={count} value={count}>{count}개씩</option>)}
+              </select>
+              <Icon name="chevronDown" size={14} />
+            </label>
             <button aria-label="이전 페이지" disabled={page <= 1} onClick={() => change({ page: page - 1 })}><Icon name="chevronLeft" /></button>
             <span aria-live="polite">{page} <span>/</span> {num(pages)}</span>
             <button aria-label="다음 페이지" disabled={page >= pages} onClick={() => change({ page: page + 1 })}><Icon name="chevronRight" /></button>

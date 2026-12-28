@@ -41,7 +41,12 @@ assert.ok(isDeepStrictEqual(Object.fromEntries(distribution), summary.primary_ca
   'Inconsistent primary category totals')
 
 // Keep the reference graph independent of the encoder and check the actual output bytes.
-const payload = packGraph(JSON.parse(source))
+if (checkOnly || discovery || Object.hasOwn(summary,'activity_version')) {
+  const activityText = await readFile(new URL('../data/activity.json', import.meta.url), 'utf8')
+  const { projectActivity, parseActivity } = await import('./activity.mjs')
+  graph.activity = projectActivity(graph, summary, parseActivity(activityText))
+}
+const payload = packGraph(graph)
 if (discovery) {
   const { packDiscovery } = await import('../src/discovery.js')
   payload.discovery = packDiscovery(nodes, generated_at)
@@ -52,6 +57,8 @@ assert.ok(restored.generated_at === generated_at && restored.min_stars === min_s
   isDeepStrictEqual(restored.stats, stats), 'Atlas metadata changed')
 assert.ok(isDeepStrictEqual(restored.links, links), 'Atlas link order, endpoints or weights changed')
 assert.equal(restored.nodes.length, nodes.length, 'Atlas repository count changed')
+assert.deepEqual(restored.activity,graph.activity,'Atlas activity changed')
+
 
 const fields = [
   'id', 'name', 'owner', 'stars', 'language', 'categories', 'primary_category',
@@ -66,6 +73,13 @@ for (const [index, node] of nodes.entries()) {
 
 const originalBytes = Buffer.byteLength(source)
 assert.ok(atlas.length < originalBytes, 'Atlas must be smaller than graph.json')
-if (!checkOnly) await writeFile(new URL('atlas.json', data), atlas)
+if (!checkOnly) {
+  if (graph.activity) {
+    const fullGraph = JSON.stringify(graph, null, 2) + '\n'
+    assert.deepEqual(unpackGraph(packGraph(JSON.parse(fullGraph))), restored, 'Activity fallback mismatch')
+    await writeFile(new URL('graph.json', data), fullGraph)
+  }
+  await writeFile(new URL('atlas.json', data), atlas)
+}
 const result = checkOnly ? 'Verified public/data (no files written)' : 'Wrote dist/data/atlas.json'
 console.log(`${result}: ${originalBytes} -> ${atlas.length} bytes, ${nodes.length} repositories, ${links.length} links, ${generated_at}`)

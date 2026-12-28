@@ -1,9 +1,18 @@
-import { filterGraph, getEndpointId, getSearchMatches } from './graphUtils.js'
+import { filterGraph, getEndpointId, getSearchMatches, matchesRepoName } from './graphUtils.js'
 
 const names = new Intl.Collator('en', { sensitivity: 'base', numeric: true })
 const byName = (a, b) => names.compare(a.name, b.name) || names.compare(a.id, b.id)
+const byStars = (a, b) => b.stars - a.stars || byName(a, b)
+const byGain = period => (a, b) => {
+  const left = a.activity?.[period]
+  const right = b.activity?.[period]
+  if (left == null || right == null) return Number(left == null) - Number(right == null) || byStars(a,b)
+  return right - left || byStars(a,b)
+}
 const sorts = {
-  stars: (a, b) => b.stars - a.stars || byName(a, b),
+  stars: byStars,
+  week: byGain('week'),
+  month: byGain('month'),
   name: byName,
   updated: (a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0) || byName(a, b),
 }
@@ -12,16 +21,20 @@ export function mapResults(graph, view, savedIds) {
   const filtered = filterGraph(graph, view)
   const saved = new Set(savedIds.map(id => id.toLowerCase()))
   const searchable = view.saved ? filtered.nodes.filter(n => saved.has(n.id.toLowerCase())) : filtered.nodes
-  const nodes = view.query ? getSearchMatches(searchable, view.query, Infinity) : [...searchable]
+  const matches = view.query ? getSearchMatches(searchable, view.query, Infinity) : [...searchable]
+  const byTitle = view.query ? matches.filter(node=>matchesRepoName(node,view.query)) : []
+  const nodes = view.names && view.query ? byTitle : matches
   const ids = new Set(nodes.map(n => n.id))
   const links = nodes.length === filtered.nodes.length ? filtered.links : filtered.links.filter(edge =>
     ids.has(getEndpointId(edge.source)) && ids.has(getEndpointId(edge.target)),
   )
-  return { nodes, links, filtered, searchable, saved: view.saved, emptySaved: view.saved && !saved.size }
+  return { nodes, links, filtered, searchable, nameCount:byTitle.length, matchCount:matches.length, saved: view.saved, emptySaved: view.saved && !saved.size }
 }
 
 export function orderResults(results, sort) {
-  return [...results.nodes].sort(sorts[sort] ?? sorts.stars)
+  // Search matches are already ranked before filtering for display.
+  if (sort === 'relevance') return [...results.nodes]
+  return [...results.nodes].sort(Object.hasOwn(sorts, sort) ? sorts[sort] : byStars)
 }
 
 export function selectResults(graph, view, savedIds) {

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { findRepoByQuery, getSearchMatches } from './graphUtils.js'
+import { findRepoByQuery, getSearchMatches, searchReason } from './graphUtils.js'
 import { Icon } from './Icons.jsx'
 import { num } from './results.js'
 
@@ -78,7 +78,7 @@ export default function Search({ nodes, query, choose, onQuery, inputRef }) {
         <ul ref={popup} id="matches" role="listbox" aria-label="추천 저장소">
           {hits.map((node, i) => <li key={node.id} id={'hit-' + i} role="option"
             aria-selected={index === i} onMouseDown={e => e.preventDefault()} onClick={() => pick(node)}>
-            <b>{node.id}</b><span><Icon name="star" size={14} /><span className="sr-only">별 </span>{num(node.stars)}</span>
+            <b>{node.id}</b><small className="match-reason">{searchReason(node,value)}</small><span><Icon name="star" size={14} /><span className="sr-only">별 </span>{num(node.stars)}</span>
           </li>)}
         </ul>
         {!hits.length && <p role="status">현재 조건과 일치하는 저장소가 없어요.</p>}

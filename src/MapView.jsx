@@ -1,9 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { HOME, clampCamera, pickNode, zoomAt } from './camera.js'
+import { HOME, clampCamera, pickChoices, pickNode, zoomAt } from './camera.js'
 import { buildScene, focusPoints } from './galaxy.js'
 import { drawSky } from './sky.js'
 import { Icon } from './Icons.jsx'
 import { num } from './results.js'
+import './nearby.css'
 
 function gesture(pointers) {
   const [a, b] = [...pointers.values()]
@@ -18,6 +19,28 @@ function gesture(pointers) {
 // the map above it. Reveal the complete legend once when it opens.
 function revealLegend(panel) {
   panel?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
+// Leave the tapped dot visible. Desktop zoom controls sit over the map's
+// right edge, while on a phone the controls have their own row below it.
+function nearbyPosition({ x, y }, width, height) {
+  const right = width - (window.matchMedia('(min-width: 760px)').matches ? 66 : 8)
+  const room = Math.max(x - 20, right - x - 12)
+  if (room >= 268) {
+    const w = Math.min(320, room)
+    const maxHeight = Math.min(272, height - 16)
+    return {
+      width: w, maxHeight, left: x - 20 >= w ? x - 12 - w : x + 12,
+      top: Math.max(8, Math.min(y - 64, height - maxHeight - 8)),
+    }
+  }
+  const w = Math.min(320, right - 8)
+  const below = y < height / 2
+  const offset = (below ? y : height - y) + 12
+  return {
+    width: w, left: Math.max(8, Math.min(x - w / 2, right - w)),
+    [below ? 'top' : 'bottom']: offset, maxHeight: Math.min(272, height - offset - 8),
+  }
 }
 
 function useDimensions(ref) {
@@ -37,6 +60,8 @@ export default function MapView({ results, selected, related, mode, relationCoun
   const area = useRef(null)
   const canvas = useRef(null)
   const controls = useRef(null)
+  const panel = useRef(null)
+  const [nearby, setNearby] = useState(null)
   const { width, height } = useDimensions(area)
   const [hover, setHover] = useState(null)
   const [showStats, setShowStats] = useState(false)
@@ -45,6 +70,33 @@ export default function MapView({ results, selected, related, mode, relationCoun
   const focus = useMemo(() => focusPoints(selected, related, width, height), [selected, related, width, height])
   const actions = useRef()
   actions.current = { choose, setCategory, back }
+
+  function closeNearby() {
+    setNearby(null)
+    canvas.current?.focus({ preventScroll: true })
+  }
+
+  useLayoutEffect(() => {
+    if (!nearby) return
+    const el = panel.current
+    el.focus({ preventScroll: true })
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const outside = event => { if (!el.contains(event.target)) setNearby(null) }
+    const escape = event => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      closeNearby()
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('focusin', outside)
+    document.addEventListener('keydown', escape, true)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('focusin', outside)
+      document.removeEventListener('keydown', escape, true)
+    }
+  }, [nearby])
 
   useLayoutEffect(() => {
     const el = canvas.current
@@ -58,6 +110,7 @@ export default function MapView({ results, selected, related, mode, relationCoun
     let dragged = false
     const middle = { x: width / 2, y: height / 2 }
     setHover(null)
+    setNearby(null)
     setShowStats(false)
     function render() {
       frame = 0
@@ -65,6 +118,7 @@ export default function MapView({ results, selected, related, mode, relationCoun
     }
     function move(next) {
       setHover(null)
+      setNearby(null)
       camera = next
       el.style.touchAction = camera.k > 1.01 ? 'none' : 'pan-y'
       if (!frame) frame = requestAnimationFrame(render)
@@ -73,11 +127,23 @@ export default function MapView({ results, selected, related, mode, relationCoun
       const rect = el.getBoundingClientRect()
       return { x: event.clientX - rect.left, y: event.clientY - rect.top }
     }
-    function hit(p, touch) {
+    function hit(p, touch, activate = false) {
+      // Zoom changes the camera immediately, but its labels are drawn in
+      // the next frame. Never activate a label from the previous view.
+      if (frame) {
+        if (!activate) return null
+        cancelAnimationFrame(frame)
+        render()
+      }
       const label = labels.find(l => p.x >= l.x && p.x <= l.x + l.w && Math.abs(p.y - l.y) <= l.h / 2)
       // Text is painted over the background dots. The label layout
       // separately protects the leading stars from being obscured.
       if (label) return label
+      if (activate && !focus.length) {
+        const choices = pickChoices(targets, camera, p, touch)
+        if (choices.length > 1) return { choices }
+        return choices.length ? { point: choices[0] } : null
+      }
       const star = pickNode(targets, camera, p, touch ? 12 : 5)
       return star && { point: star }
     }
@@ -99,7 +165,9 @@ export default function MapView({ results, selected, related, mode, relationCoun
       setHover(null)
       if (pointers.size === 0) {
         start = p
-        dragged = false
+        // A press outside the chooser dismisses it without falling through
+        // to another selection. A subsequent drag or pinch can still pan.
+        dragged = !!panel.current
       } else {
         dragged = true
       }
@@ -109,7 +177,7 @@ export default function MapView({ results, selected, related, mode, relationCoun
     function slide(event) {
       const p = point(event)
       if (!pointers.has(event.pointerId)) {
-        if (event.pointerType !== 'mouse') return
+        if (event.pointerType !== 'mouse' || panel.current) return
         const target = hit(p, false)
         el.style.cursor = target ? 'pointer' : 'grab'
         const star = target?.point
@@ -128,8 +196,12 @@ export default function MapView({ results, selected, related, mode, relationCoun
       if (!pointers.delete(event.pointerId)) return
       if (!pointers.size) el.style.cursor = 'grab'
       if (dragged || event.type !== 'pointerup') return
-      const target = hit(point(event), event.pointerType === 'touch')
-      if (target?.point) actions.current.choose(target.point.node, 'map')
+      const at = point(event)
+      const target = hit(at, event.pointerType === 'touch', true)
+      if (target?.choices) {
+        setShowStats(false)
+        setNearby({ at, choices: target.choices, canZoom: zoomAt(camera, 2, at, width, height).k > camera.k })
+      } else if (target?.point) actions.current.choose(target.point.node, 'map')
       else if (target?.category) actions.current.setCategory(target.category)
       else if (focus.length) actions.current.back()
     }
@@ -173,8 +245,29 @@ export default function MapView({ results, selected, related, mode, relationCoun
           aria-label={selected ? selected.id + ' 관련 저장소 지도' : num(count) + '개 저장소의 용도별 지도'}
           aria-describedby="map-guide" />
         <span className="sr-only" id="map-guide">
-          방향키로 이동하고 더하기와 빼기 키로 확대하거나 축소하세요. Home 키로 전체 지도를 봅니다. 모든 항목은 저장소 목록에서도 선택할 수 있습니다.
+          방향키로 이동하고 더하기와 빼기 키로 확대하거나 축소하세요. Home 키로 전체 지도를 봅니다. 점이 겹치면 가까운 저장소를 목록에서 고를 수 있습니다. 모든 항목은 저장소 목록에서도 선택할 수 있습니다.
         </span>
+        {nearby && <>
+          <span className="nearby-ring" aria-hidden="true" style={{ left: nearby.at.x, top: nearby.at.y }} />
+          <div className="nearby" ref={panel} role="dialog" aria-label="가까운 저장소" tabIndex={-1}
+            style={nearbyPosition(nearby.at, width, height)}>
+            <div className="nearby-head">
+              <b>가까운 저장소 <span>{num(nearby.choices.length)}</span></b>
+              {nearby.canZoom && <button onClick={() => { closeNearby(); controls.current?.zoom(2.5, nearby.at) }}>
+                <Icon name="plus" size={15} />이곳 확대
+              </button>}
+              <button aria-label="가까운 저장소 닫기" onClick={closeNearby}><Icon name="close" /></button>
+            </div>
+            <ul>
+              {nearby.choices.map(point => <li key={point.id}>
+                <button onClick={() => { setNearby(null); choose(point.node, 'map') }}>
+                  <i aria-hidden="true" style={{ background: point.color }} />
+                  <span>{point.id}</span>
+                </button>
+              </li>)}
+            </ul>
+          </div>
+        </>}
         {hover && <div className="star-tip" aria-hidden="true" style={{
           left: Math.max(94, Math.min(width - 94, hover.x)), top: hover.y < 68 ? hover.y + 24 : hover.y - 67,
         }}>
