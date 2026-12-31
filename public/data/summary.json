@@ -1,26 +1,26 @@
 {
-  "collection_started_at": "2026-12-30T05:03:10.568590+00:00",
-  "generated_at": "2026-12-30T05:08:19.945243+00:00",
-  "repo_count": 4457,
+  "collection_started_at": "2026-12-31T05:07:44.823845+00:00",
+  "generated_at": "2026-12-31T05:13:50.976690+00:00",
+  "repo_count": 4454,
   "category_hits": {
     "LLM": 1146,
-    "Agents": 1523,
-    "RAG": 559,
+    "Agents": 1525,
+    "RAG": 560,
     "Inference": 315,
     "Fine-tuning": 187,
-    "Evaluation": 606,
+    "Evaluation": 607,
     "AI Apps": 1167,
     "Multimodal": 337
   },
   "primary_category_distribution": {
-    "AI Apps": 672,
-    "Agents": 1635,
-    "LLM": 686,
-    "Multimodal": 261,
+    "AI Apps": 670,
+    "Agents": 1639,
+    "LLM": 684,
+    "Multimodal": 260,
     "Inference": 282,
     "RAG": 269,
-    "Fine-tuning": 156,
-    "Evaluation": 496
+    "Fine-tuning": 155,
+    "Evaluation": 495
   },
   "min_stars": 500,
   "manual_include_count": 0,
